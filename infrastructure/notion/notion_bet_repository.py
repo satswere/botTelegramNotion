@@ -5,12 +5,15 @@ Implementa IBetRepository para persistencia en Notion.
 Maneja errores de API y proporciona logging detallado.
 """
 
+import asyncio
 import json
 import logging
+import math
 from typing import Dict, Any, Optional, List
 from datetime import datetime
 from notion_client import Client
 from notion_client.errors import APIResponseError
+from domain.value_objects import Money
 from tenacity import (
     retry,
     stop_after_attempt,
@@ -63,12 +66,12 @@ class NotionBetRepository:
             else:
                 bet_dict = bet_data
             
-            logger.debug(
-                f"💾 Guardando apuesta en Notion: {bet_dict.get('title', 'Sin título')}"
-            )
-            properties = self._map_to_notion_properties(bet_dict)
+            logger.debug("Guardando apuesta en Notion")
+            # El mapeo puede consultar y crear tipsters mediante el cliente sincrono.
+            properties = await asyncio.to_thread(self._map_to_notion_properties, bet_dict)
 
-            response = self.client.pages.create(
+            response = await asyncio.to_thread(
+                self.client.pages.create,
                 parent={"database_id": self.database_id}, properties=properties
             )
 
@@ -78,15 +81,15 @@ class NotionBetRepository:
                 return page_id
             else:
                 error_msg = "Respuesta inesperada de Notion API"
-                logger.error(f"{error_msg}: {response}")
+                logger.error(error_msg)
                 raise NotionRepositoryError(error_msg)
 
         except APIResponseError as e:
-            logger.error(f"Error de API de Notion: {e.code} - {str(e)}")
-            raise NotionRepositoryError(f"Error de Notion API: {str(e)}") from e
+            logger.error("Error de API de Notion (%s)", e.code)
+            raise NotionRepositoryError("Error de Notion API") from e
         except Exception as e:
-            logger.error(f"Error inesperado guardando apuesta: {e}", exc_info=True)
-            raise NotionRepositoryError(f"Error guardando apuesta: {str(e)}") from e
+            logger.error("Error inesperado guardando apuesta (%s)", type(e).__name__)
+            raise NotionRepositoryError("Error guardando apuesta") from e
 
     async def find_by_id(self, bet_id: str) -> Optional[Dict[str, Any]]:
         """
@@ -100,7 +103,7 @@ class NotionBetRepository:
         """
         try:
             logger.debug(f"Buscando apuesta: {bet_id}")
-            response = self.client.pages.retrieve(bet_id)
+            response = await asyncio.to_thread(self.client.pages.retrieve, bet_id)
             if response:
                 logger.info(f"Apuesta encontrada: {bet_id}")
                 return self._map_from_notion_page(response)
@@ -109,13 +112,11 @@ class NotionBetRepository:
             if e.code == "object_not_found":
                 logger.warning(f"Apuesta no encontrada: {bet_id}")
                 return None
-            logger.error(f"Error de API buscando apuesta {bet_id}: {str(e)}")
-            raise NotionRepositoryError(f"Error buscando apuesta: {str(e)}") from e
+            logger.error("Error de API buscando apuesta (%s)", e.code)
+            raise NotionRepositoryError("Error buscando apuesta") from e
         except Exception as e:
-            logger.error(
-                f"❌ Error inesperado buscando apuesta {bet_id}: {e}", exc_info=True
-            )
-            raise NotionRepositoryError(f"Error buscando apuesta: {str(e)}") from e
+            logger.error("Error inesperado buscando apuesta (%s)", type(e).__name__)
+            raise NotionRepositoryError("Error buscando apuesta") from e
 
     @retry(
         stop=stop_after_attempt(3),
@@ -140,18 +141,19 @@ class NotionBetRepository:
         """
         try:
             logger.debug(f"Actualizando estado de {bet_id} a {new_status}")
-            self.client.pages.update(
+            await asyncio.to_thread(
+                self.client.pages.update,
                 page_id=bet_id,
                 properties={"Resultado": {"select": {"name": new_status}}},
             )
             logger.info(f"Estado actualizado: {bet_id} -> {new_status}")
             return True
         except APIResponseError as e:
-            logger.error(f"Error de API actualizando estado: {e.code} - {str(e)}")
-            raise NotionRepositoryError(f"Error actualizando estado: {str(e)}") from e
+            logger.error("Error de API actualizando estado (%s)", e.code)
+            raise NotionRepositoryError("Error actualizando estado") from e
         except Exception as e:
-            logger.error(f"Error inesperado actualizando estado: {e}", exc_info=True)
-            raise NotionRepositoryError(f"Error actualizando estado: {str(e)}") from e
+            logger.error("Error inesperado actualizando estado (%s)", type(e).__name__)
+            raise NotionRepositoryError("Error actualizando estado") from e
 
     async def _find_or_create_tipster(self, tipster_name: str) -> Optional[str]:
         """
@@ -170,8 +172,9 @@ class NotionBetRepository:
             
         try:
             # Buscar tipster existente por nombre
-            logger.debug(f"Buscando tipster: {tipster_name}")
-            response = self.client.databases.query(
+            logger.debug("Buscando tipster")
+            response = await asyncio.to_thread(
+                self.client.databases.query,
                 database_id=self.tipster_database_id,
                 filter={
                     "property": "Nombre",  # Asume que la columna se llama "Nombre"
@@ -184,12 +187,13 @@ class NotionBetRepository:
             results = response.get("results", [])
             if results:
                 tipster_id = results[0]["id"]
-                logger.info(f"Tipster encontrado: {tipster_name} ({tipster_id})")
+                logger.info("Tipster encontrado")
                 return tipster_id
             
             # Si no existe, crear nuevo tipster
-            logger.debug(f"Creando nuevo tipster: {tipster_name}")
-            new_tipster = self.client.pages.create(
+            logger.debug("Creando nuevo tipster")
+            new_tipster = await asyncio.to_thread(
+                self.client.pages.create,
                 parent={"database_id": self.tipster_database_id},
                 properties={
                     "Nombre": {  # Asume que la columna se llama "Nombre"
@@ -199,11 +203,11 @@ class NotionBetRepository:
             )
             
             tipster_id = new_tipster["id"]
-            logger.info(f"Tipster creado: {tipster_name} ({tipster_id})")
+            logger.info("Tipster creado")
             return tipster_id
             
         except Exception as e:
-            logger.error(f"Error buscando/creando tipster {tipster_name}: {e}")
+            logger.error("Error buscando/creando tipster (%s)", type(e).__name__)
             return None
     
     def _find_or_create_tipster_sync(self, tipster_name: str) -> Optional[str]:
@@ -250,7 +254,7 @@ class NotionBetRepository:
             
             if results:
                 tipster_id = results[0]["id"]
-                logger.info(f"Tipster encontrado: '{tipster_name}'")
+                logger.info("Tipster encontrado")
                 return tipster_id
             
             # Si no existe, crear nuevo tipster
@@ -264,21 +268,23 @@ class NotionBetRepository:
             )
             
             tipster_id = new_tipster["id"]
-            logger.info(f"Tipster creado: '{tipster_name}'")
+            logger.info("Tipster creado")
             return tipster_id
             
         except Exception as e:
-            logger.error(f"Error en _find_or_create_tipster_sync: {e}")
+            logger.error("Error buscando/creando tipster (%s)", type(e).__name__)
             return None
 
     async def find_all(
         self, limit: int = 10, offset: int = 0, status: Optional[str] = None
     ) -> list[Dict[str, Any]]:
-        """Recupera múltiples apuestas con filtros"""
+        """Recupera apuestas paginadas; propaga los errores de consulta."""
+        if limit <= 0 or offset < 0:
+            raise ValueError("limit debe ser positivo y offset no negativo")
+
         try:
-            query_params = {
+            query_params: Dict[str, Any] = {
                 "database_id": self.database_id,
-                "page_size": limit,
             }
 
             if status:
@@ -287,19 +293,56 @@ class NotionBetRepository:
                     "select": {"equals": status},
                 }
 
-            response = self.client.databases.query(**query_params)
-
             results = []
-            for page in response.get("results", []):
-                bet = self._map_from_notion_page(page)
-                if bet:
-                    results.append(bet)
+            remaining_offset = offset
+            seen_cursors = set()
+            while len(results) < limit:
+                query_params["page_size"] = min(100, remaining_offset + limit - len(results))
+                response = await asyncio.to_thread(self.client.databases.query, **query_params)
+                pages = response.get("results", [])
+                page_offset = min(remaining_offset, len(pages))
+                remaining_offset -= page_offset
+                for page in pages[page_offset:]:
+                    bet = self._map_from_notion_page(page)
+                    if bet:
+                        results.append(bet)
+                    if len(results) == limit:
+                        break
+
+                if len(results) == limit or not response.get("has_more", False):
+                    break
+                cursor = self._get_next_cursor(response, seen_cursors)
+                seen_cursors.add(cursor)
+                query_params["start_cursor"] = cursor
 
             return results
 
         except Exception as e:
-            logger.error(f"Error consultando apuestas: {e}")
-            return []
+            logger.error("Error consultando apuestas (%s)", type(e).__name__)
+            raise NotionRepositoryError("Error consultando apuestas") from e
+
+    @staticmethod
+    def _get_next_cursor(response: Dict[str, Any], seen_cursors: set[str]) -> str:
+        cursor = response.get("next_cursor")
+        if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+            raise NotionRepositoryError("Cursor de paginacion de Notion invalido")
+        return cursor
+
+    @staticmethod
+    def _extract_amount(bet_data: Dict[str, Any], analyzed_data: Dict[str, Any]) -> float:
+        monto_value = bet_data.get("amount")
+        if monto_value is None:
+            monto_value = next((
+                analyzed_data[key] for key in ("Monto_Apostado", "monto", "Monto")
+                if analyzed_data.get(key) is not None
+                and str(analyzed_data[key]).strip() not in ("", "No especificado")
+            ), None)
+        money = Money.from_string(str(monto_value)) if monto_value is not None else None
+        amount = float(money.amount) if money is not None else 0.0
+        if money is None or not math.isfinite(amount):
+            logger.warning("Importe ausente o invalido; se conserva el valor por defecto 0")
+            return 0.0
+        return amount
 
     def _map_to_notion_properties(self, bet_data: Dict[str, Any]) -> Dict[str, Any]:
         """Mapea datos de apuesta a propiedades de Notion"""
@@ -311,12 +354,11 @@ class NotionBetRepository:
                 analyzed_data = json.loads(
                     analyzed_data.replace("```json", "").replace("```", "").strip()
                 )
-            except (json.JSONDecodeError, ValueError, TypeError):
-                analyzed_data = {}
-        
-        # LOG CRÍTICO: Ver qué datos llegaron de OpenAI
-        logger.info(f"ANALYZED_DATA RECIBIDO: {json.dumps(analyzed_data, indent=2, ensure_ascii=False)}")
-        logger.info(f"BET_DATA KEYS: {list(bet_data.keys())}")
+            except (ValueError, TypeError):
+                analyzed_data = None
+        if not isinstance(analyzed_data, dict):
+            logger.warning("Analisis no es un objeto JSON; se usan los valores disponibles")
+            analyzed_data = {}
 
         # Valores por defecto
         title = bet_data.get("event", bet_data.get("title", "Apuesta"))
@@ -334,9 +376,6 @@ class NotionBetRepository:
             or bet_data.get("selection", "No especificado")
         )
         
-        logger.info(f"MARKET extraído: '{market}'")
-        logger.info(f"SELECTION extraída: '{selection}'")
-
         # Cuota
         try:
             cuota_value = (
@@ -345,29 +384,13 @@ class NotionBetRepository:
                 or bet_data.get("odds", "0")
             )
             odds = float(str(cuota_value).replace(",", "."))
-            logger.info(f"CUOTA extraída: {odds}")
-        except (ValueError, TypeError) as e:
-            logger.warning(f"Error parseando cuota: {e}")
+            if not math.isfinite(odds):
+                raise ValueError("Cuota no finita")
+        except (ValueError, TypeError):
+            logger.warning("Cuota ausente o invalida; se conserva el valor por defecto 0")
             odds = 0.0
 
-        # Monto (importe) - CORREGIDO: Usar analyzed_data correctamente
-        try:
-            monto_value = analyzed_data.get("Monto_Apostado", "")
-            
-            if not monto_value or monto_value == "No especificado":
-                logger.warning("No se encontró Monto_Apostado en analyzed_data")
-                amount = 0.0
-            else:
-                # Convertir a string y limpiar
-                amount_str = str(monto_value)
-                # Remover símbolos de moneda comunes y espacios
-                amount_str_clean = amount_str.replace("€", "").replace("$", "").replace("USD", "").replace("EUR", "").replace(",", "").strip()
-                
-                amount = float(amount_str_clean)
-                logger.info(f"MONTO extraído: {amount} (original: '{monto_value}')")
-        except (ValueError, TypeError, AttributeError) as e:
-            logger.error(f"Error parseando monto: {e}")
-            amount = 0.0
+        amount = self._extract_amount(bet_data, analyzed_data)
 
         # TIPO DE APUESTA: Simple si 1 apuesta, Combinada si más de 1
         numero_apuestas = analyzed_data.get("Numero_Apuestas", 1)
@@ -422,9 +445,6 @@ class NotionBetRepository:
         else:
             tipster = "Personal"
         
-        # LOG: Mostrar valores calculados
-        logger.debug(f"Procesando apuesta: Deporte={deporte}, Tipo={bet_type}, Tipster={tipster}")
-
         # Agregar información de liga en el nombre del evento si es NBA
         event_with_league = f"[{liga}] {event}" if liga == "NBA" else event
 
@@ -462,11 +482,11 @@ class NotionBetRepository:
                     properties["Tipster"] = {
                         "relation": [{"id": tipster_id}]
                     }
-                    logger.info(f"Tipster vinculado: {tipster}")
+                    logger.info("Tipster vinculado")
                 else:
                     info_adicional += f"\n👤 Tipster: {tipster}"
             except Exception as e:
-                logger.error(f"Error al vincular tipster: {e}")
+                logger.error("Error al vincular tipster (%s)", type(e).__name__)
                 info_adicional += f"\n👤 Tipster: {tipster}"
         else:
             info_adicional += f"\n👤 Tipster: {tipster}"
@@ -492,7 +512,7 @@ class NotionBetRepository:
             logger.debug(f"Archivo adjunto con file_upload_id: {file_upload_id}")
         elif filename:
             # Si no hay file_upload_id, agregar referencia en el mercado
-            market_with_file = f"{market}\n📎 Archivo: {filename}" if market else f"📎 Archivo: {filename}"
+            market_with_file = f"{market_completo}\n📎 Archivo: {filename}"
             properties["Mercado"] = {"rich_text": [{"text": {"content": market_with_file[:2000]}}]}
             logger.debug(f"Archivo referenciado en Mercado: {filename}")
 

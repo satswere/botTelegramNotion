@@ -12,6 +12,16 @@ from domain.value_objects import Money, Odds, BetStatus
 
 class TestBet:
 
+    def test_analysis_zero_replaces_previous_amounts(self):
+        bet = Bet.create_from_telegram(123, "user", 456)
+        bet.stake = Money(Decimal("50"))
+        bet.potential_profit = Money(Decimal("100"))
+
+        bet.update_from_analysis({"Monto_Apostado": 0, "Ganancia_Potencial": 0})
+
+        assert bet.stake.amount == 0
+        assert bet.potential_profit.amount == 0
+
     def test_create_bet_from_telegram(self):
         """Test creating a bet from Telegram message."""
         bet = Bet.create_from_telegram(

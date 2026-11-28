@@ -6,8 +6,12 @@ and verifying error handling, logging, and exception chaining.
 """
 
 import pytest
+import logging
+import threading
 from unittest.mock import Mock, AsyncMock, patch
 from notion_client.errors import APIResponseError
+from domain.entities import Bet
+from domain.value_objects import Money
 
 from infrastructure.notion.notion_bet_repository import (
     NotionBetRepository,
@@ -35,6 +39,72 @@ def repository(mock_notion_client):
 
 class TestNotionBetRepositorySave:
     """Tests para el método save()"""
+
+    @pytest.mark.parametrize("analysis", ["[]", "null", [], 42, None, "invalid JSON"])
+    async def test_save_invalid_analysis_uses_defaults(
+        self, repository, mock_notion_client, analysis, caplog
+    ):
+        mock_notion_client.pages.create.return_value = {"id": "page-123"}
+
+        await repository.save({"event": "Test", "amount": 5, "odds": 2, "analyzed_data": analysis})
+
+        properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
+        assert properties["Evento / Selección"]["title"][0]["text"]["content"] == "Test"
+        assert any(record.levelname == "WARNING" for record in caplog.records)
+
+    @pytest.mark.parametrize("odds", ["NaN", "Infinity", "-Infinity"])
+    async def test_save_nonfinite_odds_uses_default(self, repository, mock_notion_client, odds):
+        mock_notion_client.pages.create.return_value = {"id": "page-123"}
+
+        await repository.save({"odds": odds})
+
+        properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
+        assert properties["Cuota"]["number"] == 0
+
+    async def test_save_does_not_log_analysis_payload(self, repository, mock_notion_client, caplog):
+        mock_notion_client.pages.create.return_value = {"id": "page-123"}
+        caplog.set_level(logging.INFO)
+
+        await repository.save({"analyzed_data": {
+            "Evento": "private-event", "Mercado": "private-market",
+            "Seleccion": "private-selection", "Monto_Apostado": "9876.54", "Cuota": "3.14159",
+        }})
+
+        for sensitive_value in ("private-event", "private-market", "private-selection", "9876.54", "3.14159"):
+            assert sensitive_value not in caplog.text
+
+    async def test_file_reference_preserves_enrichment(self, repository, mock_notion_client):
+        mock_notion_client.pages.create.return_value = {"id": "page-123"}
+
+        await repository.save({"market": "Test market", "filename": "bet.jpg"})
+
+        properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
+        market = properties["Mercado"]["rich_text"][0]["text"]["content"]
+        assert "Test market" in market
+        assert "Tipster: Personal" in market
+        assert "bet.jpg" in market
+
+    @pytest.mark.parametrize("data, expected", [
+        ({"analyzed_data": {"Monto_Apostado": "50,50"}}, 50.5),
+        ({"analyzed_data": {"Monto_Apostado": "1.234,56 EUR"}}, 1234.56),
+        ({"analyzed_data": {"monto": "USD 1,234.56"}}, 1234.56),
+        ({"analyzed_data": {"Monto": "25,50"}}, 25.5),
+        ({"amount": 12.5}, 12.5),
+        ({"amount": 0, "analyzed_data": {"Monto_Apostado": "99"}}, 0),
+    ])
+    async def test_save_preserves_amount(self, repository, mock_notion_client, data, expected):
+        mock_notion_client.pages.create.return_value = {"id": "page-123"}
+        await repository.save(data)
+        properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
+        assert properties["Importe apostado"]["number"] == expected
+
+    async def test_save_uses_entity_stake(self, repository, mock_notion_client):
+        mock_notion_client.pages.create.return_value = {"id": "page-123"}
+        bet = Bet.create_from_telegram(123, "user", 456)
+        bet.stake = Money.from_string("50,50")
+        await repository.save(bet)
+        properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
+        assert properties["Importe apostado"]["number"] == 50.5
 
     @pytest.mark.asyncio
     async def test_save_success(self, repository, mock_notion_client):
@@ -186,6 +256,58 @@ class TestNotionBetRepositoryUpdateStatus:
 class TestNotionBetRepositoryFindAll:
     """Tests para el método find_all()"""
 
+    async def test_find_all_paginates_with_offset_and_filter(self, repository, mock_notion_client):
+        pages = [{"id": f"page-{i}", "properties": {}} for i in range(204)]
+        mock_notion_client.databases.query.side_effect = [
+            {"results": pages[:100], "has_more": True, "next_cursor": "cursor-1"},
+            {"results": pages[100:200], "has_more": True, "next_cursor": "cursor-2"},
+            {"results": pages[200:], "has_more": False},
+        ]
+
+        results = await repository.find_all(limit=105, offset=99, status="Pendiente")
+
+        assert [bet["id"] for bet in results] == [f"page-{i}" for i in range(99, 204)]
+        calls = mock_notion_client.databases.query.call_args_list
+        assert len(calls) == 3
+        assert [call.kwargs["page_size"] for call in calls] == [100, 100, 4]
+        assert [call.kwargs.get("start_cursor") for call in calls] == [None, "cursor-1", "cursor-2"]
+        assert all(call.kwargs["filter"] == {
+            "property": "Resultado", "select": {"equals": "Pendiente"}
+        } for call in calls)
+
+    async def test_offset_beyond_results_returns_empty(self, repository, mock_notion_client):
+        mock_notion_client.databases.query.return_value = {
+            "results": [{"id": "page-1", "properties": {}}], "has_more": False,
+        }
+        assert await repository.find_all(limit=2, offset=5) == []
+
+    async def test_query_failure_is_not_an_empty_result(self, repository, mock_notion_client):
+        error = RuntimeError("unavailable")
+        mock_notion_client.databases.query.side_effect = error
+        with pytest.raises(NotionRepositoryError) as exc_info:
+            await repository.find_all()
+        assert exc_info.value.__cause__ is error
+
+    @pytest.mark.parametrize("limit, offset", [(0, 0), (-1, 0), (1, -1)])
+    async def test_invalid_pagination_is_rejected(self, repository, mock_notion_client, limit, offset):
+        with pytest.raises(ValueError):
+            await repository.find_all(limit=limit, offset=offset)
+        mock_notion_client.databases.query.assert_not_called()
+
+    async def test_missing_cursor_is_reported(self, repository, mock_notion_client):
+        mock_notion_client.databases.query.return_value = {"results": [], "has_more": True}
+        with pytest.raises(NotionRepositoryError):
+            await repository.find_all()
+
+    async def test_repeated_cursor_stops_pagination(self, repository, mock_notion_client):
+        mock_notion_client.databases.query.side_effect = [
+            {"results": [], "has_more": True, "next_cursor": "same-cursor"},
+            {"results": [], "has_more": True, "next_cursor": "same-cursor"},
+        ]
+        with pytest.raises(NotionRepositoryError):
+            await repository.find_all()
+        assert mock_notion_client.databases.query.call_count == 2
+
     @pytest.mark.asyncio
     async def test_find_all_success(self, repository, mock_notion_client):
         """Test listado exitoso de apuestas"""
@@ -219,3 +341,27 @@ class TestNotionBetRepositoryFindAll:
         call_args = mock_notion_client.databases.query.call_args
         assert call_args is not None
         assert "filter" in call_args[1]
+
+
+async def test_notion_io_runs_off_event_loop(repository, mock_notion_client):
+    loop_thread = threading.get_ident()
+    threads = []
+
+    def response(**kwargs):
+        threads.append(threading.get_ident())
+        return {"id": "page-123", "properties": {"Name": {"type": "title"}}, "results": []}
+
+    repository.tipster_database_id = "tipsters-test-db"
+    mock_notion_client.pages.create.side_effect = response
+    mock_notion_client.pages.update.side_effect = response
+    mock_notion_client.databases.retrieve.side_effect = response
+    mock_notion_client.databases.query.side_effect = response
+    mock_notion_client.pages.retrieve.side_effect = lambda page_id: response()
+
+    await repository.save({"amount": 1, "odds": 2})
+    await repository.find_by_id("page-123")
+    await repository.update_status("page-123", "Ganada")
+    await repository.find_all()
+
+    assert len(threads) == 7
+    assert all(thread != loop_thread for thread in threads)

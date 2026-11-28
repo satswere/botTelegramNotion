@@ -63,6 +63,8 @@ def setup_logging() -> None:
             logging.StreamHandler(),
         ],
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def load_environment() -> None:
@@ -357,9 +359,8 @@ class BotApplication:
         self.logger.info("Queue processor started")
 
         while True:
+            task_data = await self.processing_queue.get()
             try:
-                task_data = await self.processing_queue.get()
-
                 # Stop signal
                 if task_data is None:
                     break
@@ -374,14 +375,13 @@ class BotApplication:
                 # Process using image handler
                 await self.handlers["image"].process_from_queue(update, context)
 
-                self.processing_queue.task_done()
-
                 # Rate limiting: add delay if there are more items
                 if queue_size > 0:
                     await asyncio.sleep(1.0)
 
             except Exception as e:
-                self.logger.error(f"Error in queue processor: {e}", exc_info=True)
+                self.logger.error("Error in queue processor (%s)", type(e).__name__)
+            finally:
                 self.processing_queue.task_done()
 
         self.logger.info("Queue processor stopped")
@@ -395,6 +395,7 @@ class BotApplication:
         if self.queue_task:
             await self.processing_queue.put(None)
             await self.queue_task
+            self.queue_task = None
 
     # ========================================================================
     # APPLICATION RUNNER
@@ -415,6 +416,7 @@ class BotApplication:
             Application.builder()
             .token(self.config["telegram_token"])
             .post_init(self._on_startup)
+            .post_stop(self._on_shutdown)
             .post_shutdown(self._on_shutdown)
             .build()
         )

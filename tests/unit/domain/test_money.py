@@ -9,6 +9,28 @@ from domain.value_objects import Money
 
 class TestMoney:
 
+    @pytest.mark.parametrize("value", ["NaN", "sNaN", "Infinity", "-Infinity"])
+    def test_non_finite_amount_is_rejected(self, value):
+        with pytest.raises(ValueError, match="finite"):
+            Money(Decimal(value))
+        assert Money.from_string(value) is None
+
+    @pytest.mark.parametrize("value, expected", [
+        ("50,50", "50.50"),
+        ("1.234,56 EUR", "1234.56"),
+        ("USD 1,234.56", "1234.56"),
+        ("1.234.567,89", "1234567.89"),
+        ("1,234", "1.234"),
+    ])
+    def test_localized_amounts(self, value, expected):
+        money = Money.from_string(value)
+        assert money is not None
+        assert money.amount == Decimal(expected)
+
+    @pytest.mark.parametrize("value", ["12.34,56", "1,23.45", "1.234,5,6"])
+    def test_invalid_grouping_is_rejected(self, value):
+        assert Money.from_string(value) is None
+
     def test_create_money_with_valid_values(self):
         """Test creating money with valid amount and currency."""
         money = Money(Decimal("100.50"), "EUR")

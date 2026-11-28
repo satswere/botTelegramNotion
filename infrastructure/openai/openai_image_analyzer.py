@@ -131,14 +131,14 @@ class OpenAIImageAnalyzer:
             # OpenAIHandler already handles JSON cleaning and validation
             try:
                 parsed_data = json.loads(result)
-                logger.info(
-                    f"✅ Información de apuesta extraída exitosamente: {list(parsed_data.keys())}"
-                )
+                if not isinstance(parsed_data, dict):
+                    raise ValueError("Analysis must be a JSON object")
+                logger.info("Informacion de apuesta extraida exitosamente")
                 return parsed_data
 
-            except json.JSONDecodeError:
+            except (ValueError, TypeError):
                 logger.warning(
-                    "⚠️ Respuesta no es JSON válido - envolviendo en formato estructurado"
+                    "Respuesta no es un objeto JSON; se conserva el analisis original"
                 )
                 # If result is not valid JSON, wrap it in a structured format
                 return {
@@ -173,8 +173,12 @@ class OpenAIImageAnalyzer:
         if prompt:
             result = await self.analyze_image(image_path=image_path, prompt=prompt)
             try:
-                return json.loads(result)
-            except (json.JSONDecodeError, TypeError):
+                parsed_data = json.loads(result)
+                if not isinstance(parsed_data, dict):
+                    raise ValueError("Analysis must be a JSON object")
+                return parsed_data
+            except (ValueError, TypeError):
+                logger.warning("Respuesta no es un objeto JSON; se conserva el analisis original")
                 return {"raw_analysis": result}
         return await self.extract_bet_info(image_path)
 

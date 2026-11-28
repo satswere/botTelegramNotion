@@ -11,10 +11,13 @@ Orchestrates the complete workflow of processing a bet image:
 
 from typing import Optional, Dict, Any
 import json
+import logging
 
 from domain.repositories import IImageAnalyzer, IFileStorage, IBetRepository
 from application.dtos import CreateBetDTO, ImageDTO, MessageDTO, BetDTO
 from .create_bet import CreateBetUseCase
+
+logger = logging.getLogger(__name__)
 
 
 class ProcessBetImageUseCase:
@@ -176,6 +179,8 @@ Debes devolver SIEMPRE un objeto JSON con esta estructura exacta:
             
             # Try to parse as JSON
             parsed_data = json.loads(cleaned_result)
+            if not isinstance(parsed_data, dict):
+                raise ValueError("Analysis must be a JSON object")
             
             # Normalizar nombres de campos a los esperados por el repositorio
             normalized = {}
@@ -200,7 +205,8 @@ Debes devolver SIEMPRE un objeto JSON con esta estructura exacta:
             
             return normalized if normalized else parsed_data
             
-        except json.JSONDecodeError:
+        except ValueError:
+            logger.warning("Analysis is not a JSON object; preserving raw response")
             # If not valid JSON, return raw result wrapped
             return {
                 "raw_analysis": analysis_result,
@@ -221,7 +227,9 @@ Debes devolver SIEMPRE un objeto JSON con esta estructura exacta:
             filename: Name of file to delete
         """
         try:
-            await self._file_storage.delete(filename)
+            deleted = await self._file_storage.delete(filename)
+            if not deleted:
+                logger.warning("Temporary image cleanup was not completed")
         except Exception as e:
             # Log but don't fail if cleanup fails
-            print(f"Warning: Failed to cleanup temp file {filename}: {e}")
+            logger.warning("Temporary image cleanup failed (%s)", type(e).__name__)

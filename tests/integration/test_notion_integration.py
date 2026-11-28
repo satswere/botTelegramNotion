@@ -2,24 +2,45 @@
 
 import pytest
 import os
+from unittest.mock import patch
 from notion_client import Client
-from dotenv import load_dotenv
 from infrastructure.notion import NotionBetRepository
-
-load_dotenv()
 
 
 @pytest.fixture
 def notion_repository():
-    """Fixture que crea un repositorio real de Notion (solo si hay credenciales)"""
-    notion_token = os.getenv("NOTION_TOKEN")
-    database_id = os.getenv("NOTION_DATABASE_ID")
+    """Solo escribe en una base de pruebas con autorizacion explicita."""
+    if os.getenv("RUN_NOTION_INTEGRATION") != "1":
+        pytest.skip("Integracion desactivada: requiere RUN_NOTION_INTEGRATION=1")
+
+    notion_token = os.getenv("NOTION_TEST_TOKEN")
+    database_id = os.getenv("NOTION_TEST_DATABASE_ID")
 
     if not notion_token or not database_id:
-        pytest.skip("No hay credenciales de Notion configuradas")
+        pytest.skip("Faltan NOTION_TEST_TOKEN y/o NOTION_TEST_DATABASE_ID")
 
-    notion_client = Client(auth=notion_token)
-    return NotionBetRepository(notion_client, database_id)
+    production_id = os.getenv("NOTION_DATABASE_ID", "")
+    if database_id.replace("-", "").lower() == production_id.replace("-", "").lower():
+        pytest.fail("La base de pruebas debe ser distinta de NOTION_DATABASE_ID")
+
+    with Client(auth=notion_token) as notion_client:
+        yield NotionBetRepository(notion_client, database_id)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("test_id", [
+    "abcdef12-3456-7890-abcd-ef1234567890",
+    "ABCDEF1234567890ABCDEF1234567890",
+])
+def test_rejects_production_database(monkeypatch, test_id):
+    monkeypatch.setenv("RUN_NOTION_INTEGRATION", "1")
+    monkeypatch.setenv("NOTION_TEST_TOKEN", "synthetic-token")
+    monkeypatch.setenv("NOTION_TEST_DATABASE_ID", test_id)
+    monkeypatch.setenv("NOTION_DATABASE_ID", "abcdef12-3456-7890-abcd-ef1234567890")
+    with patch(f"{__name__}.Client") as client:
+        with pytest.raises(pytest.fail.Exception, match="distinta"):
+            next(notion_repository.__wrapped__())
+        client.assert_not_called()
 
 
 @pytest.mark.integration

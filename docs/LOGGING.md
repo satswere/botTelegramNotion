@@ -1,6 +1,6 @@
 # Sistema de Logging Profesional
 
-Guía completa del sistema de logging del proyecto Bot Telegram → Notion.
+Configuración actual y guía para nuevos logs del proyecto Bot Telegram → Notion. Estas recomendaciones no implican que todos los módulos existentes las cumplan: quedan mensajes y trazas por revisar antes de compartir logs.
 
 ## 📋 Tabla de Contenidos
 
@@ -18,10 +18,10 @@ Guía completa del sistema de logging del proyecto Bot Telegram → Notion.
 ### Principios
 
 1. **Claridad**: Cada log debe ser auto-explicativo
-2. **Contexto**: Incluir datos relevantes para diagnóstico
+2. **Contexto**: Incluir operación, tipo de error y métricas no sensibles
 3. **Consistencia**: Formato uniforme en todo el proyecto
-4. **Sensibilidad**: NO loguear datos sensibles (tokens, passwords)
-5. **Performance**: Usar logging asíncrono cuando sea posible
+4. **Sensibilidad**: NO loguear credenciales, URLs con tokens, contenido de tickets ni datos personales
+5. **Performance**: Evitar payloads y mensajes repetitivos; el FileHandler actual es síncrono
 
 ### Objetivos
 
@@ -40,30 +40,29 @@ import logging
 logger = logging.getLogger(__name__)
 ```
 
-### Configuración Global (`main.py`)
+### Configuración Global ([main.py](../main.py))
 
 ```python
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.FileHandler('bot.log'),
+        logging.FileHandler('bot.log', encoding='utf-8'),
         logging.StreamHandler()  # Console
     ]
 )
+logging.getLogger('httpx').setLevel(logging.WARNING)
+logging.getLogger('httpcore').setLevel(logging.WARNING)
 ```
 
-### Niveles por Entorno
+El archivo `bot.log` se escribe en el directorio de trabajo, no en `storage/logs`. La configuración actual no lee `LOG_LEVEL` ni `ENVIRONMENT`. No hay rotación automática configurada: limita el acceso, la retención y el tamaño mediante la operación del servicio.
+
+### Diagnóstico Local Controlado
+
+Usa datos sintéticos y activa DEBUG solo para el módulo investigado después de revisar sus mensajes. No actives DEBUG global ni logging HTTP detallado con credenciales reales; las URLs de Telegram pueden incluir el token.
 
 ```python
-# Desarrollo
-logging.getLogger().setLevel(logging.DEBUG)
-
-# Producción  
-logging.getLogger().setLevel(logging.INFO)
-
-# Debug específico
-logging.getLogger('infrastructure.notion').setLevel(logging.DEBUG)
+logging.getLogger('application.use_cases.process_bet_image').setLevel(logging.DEBUG)
 ```
 
 ## 📊 Niveles de Log
@@ -73,14 +72,14 @@ logging.getLogger('infrastructure.notion').setLevel(logging.DEBUG)
 **Cuándo usar**: Información muy detallada para debugging
 
 ```python
-logger.debug(f"🔍 Buscando apuesta: {bet_id}")
-logger.debug(f"🔍 Request params: {params}")
-logger.debug(f"🔍 Filename sanitizado: '{original}' -> '{sanitized}'")
+logger.debug("🔍 Buscando apuesta")
+logger.debug("🔍 Preparando consulta paginada")
+logger.debug("🔍 Normalizando nombre de archivo")
 ```
 
 **Características**:
 - Flujo interno de funciones
-- Valores de variables intermedias
+- Etapas y métricas no sensibles
 - Decisiones condicionales
 - NO debe aparecer en producción
 
@@ -89,9 +88,9 @@ logger.debug(f"🔍 Filename sanitizado: '{original}' -> '{sanitized}'")
 **Cuándo usar**: Eventos normales importantes
 
 ```python
-logger.info(f"✅ Apuesta guardada exitosamente: {bet_id}")
-logger.info(f"📸 Procesando imagen de usuario {user_id}")
-logger.info(f"🚀 Bot iniciado correctamente")
+logger.info("✅ Apuesta guardada exitosamente")
+logger.info("📸 Procesando imagen")
+logger.info("🚀 Bot iniciado correctamente")
 ```
 
 **Características**:
@@ -121,16 +120,16 @@ logger.warning(f"⚠️ Campo opcional vacío: {field_name}")
 **Cuándo usar**: Error que impide completar una operación
 
 ```python
-logger.error(f"❌ Error guardando apuesta: {e}", exc_info=True)
-logger.error(f"❌ API de Notion respondió con código {status_code}")
-logger.error(f"❌ No se pudo parsear JSON: {raw_data}")
+logger.error("❌ Error guardando apuesta (%s)", type(e).__name__)
+logger.error("❌ API de Notion respondió con código %s", status_code)
+logger.error("❌ Respuesta JSON no válida")
 ```
 
 **Características**:
 - Excepciones capturadas
 - Fallos de API externas
 - Validaciones fallidas
-- SIEMPRE incluir `exc_info=True` para traceback
+- Conservar la causa al propagar excepciones; no incluir mensajes remotos ni trazas indiscriminadamente en logs
 
 ### CRITICAL (🚨)
 
@@ -152,11 +151,8 @@ logger.critical(f"🚨 Disco lleno - no se pueden guardar archivos")
 ### Template General
 
 ```python
-# [EMOJI] [ACCIÓN] [CONTEXTO]: [DETALLES]
-
-logger.info(f"✅ Apuesta guardada exitosamente: {bet_id}")
-#           ↑  ↑                              ↑
-#         Emoji Acción                    Contexto
+# [EMOJI OPCIONAL] [ACCIÓN] [CONTEXTO NO SENSIBLE]
+logger.error("Error consultando apuestas (%s)", type(e).__name__)
 ```
 
 ### Emojis por Tipo
@@ -181,23 +177,23 @@ logger.info(f"✅ Apuesta guardada exitosamente: {bet_id}")
 ### ✅ HACER
 
 ```python
-# 1. Incluir contexto relevante
-logger.info(f"✅ Archivo subido: {filename} ({file_size} bytes)")
+# 1. Incluir métricas sin contenido ni nombres
+logger.info("✅ Archivo subido (%s bytes)", file_size)
 
-# 2. Usar f-strings para formateo
-logger.error(f"❌ Error procesando apuesta {bet_id}: {e}")
+# 2. Usar parámetros de logging para formateo diferido
+logger.error("❌ Error procesando apuesta (%s)", type(e).__name__)
 
-# 3. Incluir stack trace en errores
-logger.error(f"❌ Excepción inesperada: {e}", exc_info=True)
+# 3. Propagar la causa sin volcar su contenido en el log
+# Dentro de un bloque except:
+raise ProcessingError("Error procesando apuesta") from e
 
 # 4. Loguear inicio y fin de operaciones importantes
 logger.info("📸 Iniciando procesamiento de imagen")
 # ... operación ...
 logger.info("✅ Imagen procesada exitosamente")
 
-# 5. Usar variables descriptivas
-user_id = update.effective_user.id
-logger.info(f"👋 Usuario {user_id} inició bot")
+# 5. Registrar eventos sin identificar al usuario
+logger.info("👋 Comando de inicio recibido")
 ```
 
 ### ❌ NO HACER
@@ -229,19 +225,23 @@ logger.info("Processing...")  # ❌ Redundante
 - Tokens de API (`TELEGRAM_BOT_TOKEN`, `NOTION_TOKEN`, `OPENAI_API_KEY`)
 - Credenciales de usuario
 - Información personal identificable (PII)
-- Datos financieros completos
+- Importes, cuotas, selecciones y contenido de tickets
+- Payloads de solicitudes/respuestas, nombres de archivos y URLs firmadas
+- Mensajes de excepción remotos que puedan contener cualquiera de esos datos
 
-**Sanitizar si es necesario**:
+**Minimizar los datos desde el origen**:
 
 ```python
 # ✅ CORRECTO
-logger.info(f"🔐 Usuario autenticado: {user_id}")
-logger.info(f"💰 Apuesta creada por valor de {amount} {currency}")
+logger.info("🔐 Autenticación completada")
+logger.info("💰 Apuesta creada")
 
 # ❌ INCORRECTO
 logger.info(f"Token completo: {api_token}")
 logger.info(f"Tarjeta: {credit_card_number}")
 ```
+
+No uses `str(e)`, `repr(e)`, `logger.exception` ni `exc_info=True` por defecto con errores externos. Las trazas pueden incluir respuestas privadas o URLs. Para diagnosticarlas, reproduce primero con datos sintéticos en un entorno controlado. No envíes logs sin revisar a servicios externos.
 
 ## 📂 Ejemplos por Capa
 
@@ -253,12 +253,12 @@ logger = logging.getLogger(__name__)
 
 class Bet:
     def validate(self):
-        logger.debug(f"🔍 Validando apuesta: {self.id}")
+        logger.debug("🔍 Validando apuesta")
         
         if not self.odds:
-            logger.warning(f"⚠️ Cuota no especificada para apuesta {self.id}")
+            logger.warning("⚠️ Cuota no especificada")
             
-        logger.debug(f"✅ Apuesta {self.id} válida")
+        logger.debug("✅ Validación completada")
 ```
 
 ### Application Layer
@@ -268,19 +268,19 @@ class Bet:
 logger = logging.getLogger(__name__)
 
 async def execute(self, dto: CreateBetDTO):
-    logger.info(f"📝 Creando apuesta: {dto.event}")
+    logger.info("📝 Creando apuesta")
     
     try:
         bet_id = await self._repository.save(bet_data)
-        logger.info(f"✅ Apuesta creada: {bet_id}")
+        logger.info("✅ Apuesta creada")
         return bet_id
         
     except ValidationError as e:
-        logger.warning(f"⚠️ Validación fallida: {e}")
+        logger.warning("⚠️ Validación fallida (%s)", type(e).__name__)
         raise
         
     except Exception as e:
-        logger.error(f"❌ Error creando apuesta: {e}", exc_info=True)
+        logger.error("❌ Error creando apuesta (%s)", type(e).__name__)
         raise
 ```
 
@@ -291,21 +291,21 @@ async def execute(self, dto: CreateBetDTO):
 logger = logging.getLogger(__name__)
 
 async def save(self, bet_data: Dict) -> str:
-    logger.debug(f"💾 Guardando apuesta en Notion: {bet_data.get('title')}")
+    logger.debug("💾 Guardando apuesta en Notion")
     
     try:
-        response = self.client.pages.create(...)
+        response = await asyncio.to_thread(self.client.pages.create, **request_params)
         page_id = response["id"]
         
-        logger.info(f"✅ Apuesta guardada en Notion: {page_id}")
+        logger.info("✅ Apuesta guardada en Notion")
         return page_id
         
     except APIResponseError as e:
-        logger.error(f"❌ Error de API Notion [{e.code}]: {e}", exc_info=True)
+        logger.error("❌ Error de API Notion (%s)", e.code)
         raise
         
     except Exception as e:
-        logger.error(f"❌ Error inesperado guardando apuesta: {e}", exc_info=True)
+        logger.error("❌ Error inesperado guardando apuesta (%s)", type(e).__name__)
         raise
 ```
 
@@ -316,15 +316,14 @@ async def save(self, bet_data: Dict) -> str:
 logger = logging.getLogger(__name__)
 
 async def handle(self, update: Update, context):
-    user = update.effective_user
-    logger.info(f"📸 Imagen recibida de usuario {user.id}")
+    logger.info("📸 Imagen recibida")
     
     try:
         await self._processor.process(update.message)
         logger.info(f"✅ Imagen procesada exitosamente")
         
     except ProcessingError as e:
-        logger.error(f"❌ Error procesando imagen: {e}")
+        logger.error("❌ Error procesando imagen (%s)", type(e).__name__)
         await update.message.reply_text("Error procesando imagen")
 ```
 
@@ -344,8 +343,8 @@ logger = logging.getLogger(__name__)  # Sin addHandler
 ### Problema: Logs no aparecen
 
 ```python
-# Verificar nivel
-logging.getLogger().setLevel(logging.DEBUG)
+# Consultar el nivel efectivo sin activar DEBUG global
+level = logging.getLogger(__name__).getEffectiveLevel()
 
 # Verificar que el logger tenga nombre
 logger = logging.getLogger(__name__)  # ✅
@@ -357,6 +356,7 @@ logger = logging.getLogger()          # ⚠️ Root logger
 ```python
 # Configurar por módulo
 logging.getLogger('httpx').setLevel(logging.WARNING)
+logging.getLogger('httpcore').setLevel(logging.WARNING)
 logging.getLogger('telegram').setLevel(logging.WARNING)
 logging.getLogger('infrastructure').setLevel(logging.INFO)
 ```
@@ -365,31 +365,25 @@ logging.getLogger('infrastructure').setLevel(logging.INFO)
 
 ### Análisis de Logs
 
-```bash
+```powershell
 # Ver solo errores
-grep "❌" bot.log
-
-# Ver actividad de un usuario
-grep "Usuario 123456" bot.log
+Select-String -Path .\bot.log -Pattern 'ERROR|CRITICAL'
 
 # Ver últimas 50 líneas
-tail -n 50 bot.log
+Get-Content .\bot.log -Tail 50
 
 # Seguir logs en tiempo real
-tail -f bot.log
+Get-Content .\bot.log -Tail 50 -Wait
 ```
 
 ### Métricas Clave
 
-```bash
-# Contar errores por tipo
-grep "❌" bot.log | cut -d'-' -f4 | sort | uniq -c
+```powershell
+# Contar líneas de error, sin identificar usuarios
+(Select-String -Path .\bot.log -Pattern 'ERROR|CRITICAL' | Measure-Object).Count
 
-# Apuestas procesadas hoy
-grep "✅ Apuesta guardada" bot.log | grep "$(date +%Y-%m-%d)" | wc -l
-
-# Usuarios activos
-grep "👋 Usuario" bot.log | cut -d' ' -f8 | sort -u | wc -l
+# Registros de guardado; no equivale a una métrica de negocio sin deduplicación
+(Select-String -Path .\bot.log -Pattern 'Apuesta guardada exitosamente' | Measure-Object).Count
 ```
 
 ## 🎯 Checklist de Logging
@@ -398,14 +392,14 @@ Al implementar nueva funcionalidad, verificar:
 
 - [ ] Logger inicializado: `logger = logging.getLogger(__name__)`
 - [ ] Nivel apropiado usado (DEBUG/INFO/WARNING/ERROR/CRITICAL)
-- [ ] Emoji descriptivo incluido
-- [ ] Contexto suficiente (IDs, valores relevantes)
+- [ ] Emoji opcional; el diagnóstico no depende de él
+- [ ] Contexto suficiente (operación, tipo de error, métricas agregadas)
 - [ ] NO se loguean datos sensibles
-- [ ] Errores incluyen `exc_info=True`
+- [ ] Excepciones y trazas no exponen contenido privado
+- [ ] Pruebas con marcadores sintéticos verifican que los datos privados no aparecen
 - [ ] Mensajes son claros y accionables
 - [ ] Formato consistente con el resto del proyecto
 
 ---
 
-**Última actualización**: Diciembre 2025  
 **Mantenido por**: Equipo de Desarrollo

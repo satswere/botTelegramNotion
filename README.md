@@ -2,9 +2,9 @@
 
 Bot de Telegram que recibe imágenes de tickets de apuestas, las analiza con IA (OpenAI Vision) y las registra automáticamente en una base de datos Notion.
 
-![Python](https://img.shields.io/badge/Python-3.8+-blue)
+![Python](https://img.shields.io/badge/Python-3-blue)
 ![Architecture](https://img.shields.io/badge/Architecture-Hexagonal-green)
-![Tests](https://img.shields.io/badge/Tests-121+-success)
+![Tests](https://img.shields.io/badge/Tests-locales-success)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 ## ✨ Características
@@ -13,9 +13,9 @@ Bot de Telegram que recibe imágenes de tickets de apuestas, las analiza con IA 
 
 - ✅ **Análisis Automático con IA**: OpenAI GPT-4 Vision extrae 12 campos de tickets de apuestas
 - ✅ **Integración Completa con Notion**: Creación de registros con archivos adjuntos reales
-- ✅ **Cola de Procesamiento**: Manejo eficiente de múltiples imágenes simultáneas
+- ✅ **Cola de Procesamiento**: Recepción de múltiples imágenes y procesamiento secuencial
 - ✅ **Arquitectura Limpia**: Clean Architecture con separación clara de capas
-- ✅ **Alta Testabilidad**: 121+ tests con >85% de cobertura
+- ✅ **Pruebas Automatizadas**: Flujos locales con mocks e integraciones reales opt-in
 - ✅ **Logging Profesional**: Sistema de logs estructurado y detallado
 
 ### 📊 Campos Extraídos Automáticamente
@@ -37,7 +37,7 @@ Bot de Telegram que recibe imágenes de tickets de apuestas, las analiza con IA 
 
 ### Clean Architecture (Hexagonal)
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │                     PRESENTATION                             │
 │                   (Telegram Handlers)                        │
@@ -67,81 +67,72 @@ Bot de Telegram que recibe imágenes de tickets de apuestas, las analiza con IA 
 
 ## 🚀 Inicio Rápido
 
-## 📁 Estructura del Proyecto
-
-```
-botTelegramNotion/
-├── main.py                        # 🎯 Punto de entrada principal (NUEVO)
-├── bot_main.py                    # ⚠️ DEPRECATED
-├── bot_main_v2.py                 # ⚠️ DEPRECATED
-│
-├── domain/                        # 🏛️ Capa de dominio
-│   ├── entities/                  # Entidades de negocio
-│   │   └── bet.py                 # Entidad principal: Apuesta
-│   ├── value_objects/             # Value Objects
-│   │   ├── bet_status.py          # Estados de apuesta
-│   │   └── money.py               # Dinero con validación
-│   └── repositories/              # Interfaces de repositorios (ports)
-│       └── bet_repository.py
-│
-├── application/                   # 💼 Capa de aplicación
-│   ├── use_cases/                 # Casos de uso
-│   │   ├── create_bet_use_case.py
-│   │   ├── process_bet_image_use_case.py
-│   │   └── update_bet_status_use_case.py
-│   ├── orchestration/             # Orquestadores
-│   │   ├── message_processor.py   # Orquesta procesamiento de mensajes
-│   │   └── command_orchestrator.py # Coordina comandos
-│   └── dtos/                      # Data Transfer Objects
-│       ├── bet_dto.py
-│       ├── image_dto.py
-│       └── message_dto.py
-│
 ### 1. Instalación
 
-```bash
+Entorno local verificado durante la auditoría: Windows y Python 3.13.0. Esto no certifica otras versiones de Python ni todas las combinaciones de dependencias.
+
+```powershell
 # Clonar el repositorio
-git clone <url-del-repo>
-cd botTelegramNotion
+git clone https://github.com/satswere/botTelegramNotion.git
+Set-Location botTelegramNotion
 
 # Instalar dependencias
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 2. Configuración
 
-Copia `.env.example` a `.env` y configura:
+Copia [.env.example](.env.example) a `.env` si todavía no existe y configura estos valores. No publiques credenciales ni el archivo `.env`.
 
 ```env
 # Tokens requeridos
 TELEGRAM_BOT_TOKEN=tu_telegram_bot_token_aqui
 NOTION_TOKEN=tu_notion_token_aqui
 OPENAI_API_KEY=tu_openai_api_key_aqui
+OPENAI_API_URL=https://tu-endpoint-completo-de-analisis
+API_VERSION=tu_modelo_o_version_segun_endpoint
 NOTION_DATABASE_ID=tu_database_id_aqui
 
 # Opcional
-ENVIRONMENT=development
-LOG_LEVEL=INFO
+TIPSTER_DATABASE_ID=tu_database_id_de_tipsters
 ```
+
+`OPENAI_API_URL` debe contener el endpoint completo. En la implementación actual, `API_VERSION` se usa como modelo para Responses y como parámetro `api-version` para Chat Completions; debe corresponder al endpoint configurado. `ENVIRONMENT` y `LOG_LEVEL` no modifican la configuración de logging actual.
 
 ### 3. Ejecutar el Bot
 
-```bash
+```powershell
 python main.py
 ```
 
+El arranque comprueba conexiones reales con Telegram, Notion y el proveedor de IA. El procesamiento sube las imágenes y crea registros en Notion.
+
 ### 4. Tests
 
-```bash
-# Todos los tests
-pytest tests/ -v
+```powershell
+# Suite local: desactiva explícitamente las escrituras de integración
+$env:RUN_NOTION_INTEGRATION = '0'
+python -m pytest tests -q
 
-# Con coverage
-pytest --cov=application --cov=domain --cov=infrastructure --cov-report=html
-
-# Tests de integración (requieren credenciales)
-pytest tests/integration/ -v
+# Cobertura de las capas y el punto de entrada
+python -m pytest tests --cov=domain --cov=application --cov=infrastructure --cov=presentation --cov=main --cov-report=term
 ```
+
+Resultado local de la auditoría: **191 pruebas aprobadas, 3 integraciones omitidas y 68% de cobertura agregada** de los módulos indicados. Los dobles de prueba no validan las APIs reales. No se ha construido la imagen Docker ni certificado otros entornos.
+
+Las integraciones reales requieren habilitación explícita y credenciales independientes. **Crean páginas y no las eliminan automáticamente**: utiliza exclusivamente una base desechable con el esquema esperado. Configura `NOTION_TEST_TOKEN` y `NOTION_TEST_DATABASE_ID` en el entorno de la terminal, sin guardar secretos en scripts ni en el repositorio.
+
+```powershell
+# Solo tras configurar las credenciales y verificar la base desechable
+$env:RUN_NOTION_INTEGRATION = '1'
+try {
+    python -m pytest tests\integration -m integration -v
+} finally {
+    $env:RUN_NOTION_INTEGRATION = '0'
+}
+```
+
+La fixture rechaza un ID igual a `NOTION_DATABASE_ID`, incluso con diferencias de mayúsculas o guiones. No puede identificar otras bases de producción: verificar el destino sigue siendo obligatorio. Sin opt-in o sin credenciales de prueba, las integraciones se omiten.
 
 ## 💬 Uso
 
@@ -150,6 +141,8 @@ pytest tests/integration/ -v
 - `/start` - Iniciar el bot
 - `/help` - Ver ayuda
 - `/status` - Ver estadísticas
+
+`/status` consulta un lote de hasta 10 registros, no el histórico completo ni estadísticas filtradas por usuario. Define los permisos de uso antes de compartir el bot con usuarios no autorizados.
 
 ### Procesamiento de Apuestas
 
@@ -161,7 +154,7 @@ pytest tests/integration/ -v
 
 **Ejemplo de respuesta:**
 
-```
+```text
 ✅ Apuesta procesada exitosamente!
 
 ⚽ Evento: Real Madrid vs Barcelona
@@ -176,7 +169,7 @@ pytest tests/integration/ -v
 
 ## 📁 Estructura del Proyecto
 
-```
+```text
 botTelegramNotion/
 ├── main.py                        # 🚀 Punto de entrada principal
 │
@@ -209,7 +202,7 @@ botTelegramNotion/
 │       ├── status_handler.py
 │       └── image_handler.py
 │
-├── tests/                         # 🧪 Tests (121+)
+├── tests/                         # 🧪 Pruebas locales e integraciones opt-in
 │   ├── unit/
 │   └── integration/
 │
@@ -235,15 +228,14 @@ botTelegramNotion/
 
 ### Logs Profesionales
 
-El proyecto usa un sistema de logging estructurado:
+El punto de entrada configura nivel INFO, consola y [bot.log](bot.log) en el directorio de trabajo, con codificación UTF-8. Los loggers `httpx` y `httpcore` se limitan a WARNING para evitar registrar URLs con tokens. Esto no garantiza que todos los demás módulos omitan datos sensibles.
 
-```bash
+```powershell
 # Ver logs en tiempo real
-tail -f storage/logs/bot.log
+Get-Content .\bot.log -Tail 50 -Wait
 
 # Filtrar por nivel
-grep "ERROR" storage/logs/bot.log
-grep "🚨" storage/logs/bot.log  # CRITICAL
+Select-String -Path .\bot.log -Pattern 'ERROR|CRITICAL'
 ```
 
 Ver [docs/LOGGING.md](docs/LOGGING.md) para guía completa.
@@ -253,7 +245,7 @@ Ver [docs/LOGGING.md](docs/LOGGING.md) para guía completa.
 - **Clean Architecture**: Separación estricta de capas
 - **Type Hints**: En todas las funciones
 - **Docstrings**: Formato Google style
-- **Tests**: Coverage mínimo 85%
+- **Tests**: Objetivo de cobertura 85%; la medición actual está por debajo
 - **Commits**: Conventional Commits
 
 Ver [CONTRIBUTING.md](CONTRIBUTING.md) para guía completa de desarrollo.

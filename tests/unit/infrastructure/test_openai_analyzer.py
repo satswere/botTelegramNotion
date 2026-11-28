@@ -116,6 +116,20 @@ class TestOpenAIImageAnalyzerAnalyzeImage:
 class TestOpenAIImageAnalyzerExtractBetInfo:
     """Tests para el método extract_bet_info()"""
 
+    @pytest.mark.parametrize("response", ['[]', 'null', '42', '"text"'])
+    @pytest.mark.parametrize("prompt", [None, "Extract fields"])
+    async def test_non_object_json_uses_fallback(
+        self, analyzer, mock_openai_handler, response, prompt, caplog
+    ):
+        mock_openai_handler.analyze_image.return_value = response
+
+        result = await analyzer.analyze("bet.jpg", prompt=prompt)
+
+        assert result["raw_analysis"] == response
+        if prompt is None:
+            assert result["error"] == "Could not parse structured data from response"
+        assert any(record.levelname == "WARNING" for record in caplog.records)
+
     @pytest.mark.asyncio
     async def test_extract_bet_info_success(self, analyzer, mock_openai_handler):
         """Test extracción exitosa de información"""

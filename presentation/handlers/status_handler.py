@@ -5,6 +5,7 @@ Maneja el comando /status usando el CommandOrchestrator.
 Delega la lógica de negocio al orquestador.
 """
 
+import asyncio
 import logging
 from pathlib import Path
 from telegram import Update
@@ -98,18 +99,21 @@ class StatusHandler:
             logger.info("Comando /status completado")
 
         except Exception as e:
-            logger.error(f"Error en comando /status: {e}", exc_info=True)
+            logger.error("Error en comando /status (%s)", type(e).__name__)
             await update.message.reply_text(
-                f"❌ Error obteniendo estado: {str(e)[:100]}", parse_mode="Markdown"
+                "❌ Error obteniendo estado. Inténtalo de nuevo más tarde."
             )
 
     async def _check_notion_connection(self) -> str:
         """Verifica la conexión con Notion."""
         try:
-            _ = self._notion_client.databases.retrieve(self._database_id)
+            await asyncio.to_thread(
+                self._notion_client.databases.retrieve, self._database_id
+            )
             return "✅ Conectado"
         except Exception as e:
-            return f"❌ Error: {str(e)[:30]}..."
+            logger.warning("Error verificando conexion con Notion (%s)", type(e).__name__)
+            return "❌ Error de conexión"
 
     def _get_queue_status(self) -> str:
         """Obtiene el estado de la cola."""

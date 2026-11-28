@@ -138,7 +138,7 @@ class Bet:
         # Función auxiliar para obtener valor con diferentes variantes
         def get_field(data, *keys):
             for key in keys:
-                if key in data and data[key] and str(data[key]).strip() and str(data[key]) != "No especificado":
+                if key in data and data[key] is not None and str(data[key]).strip() not in ("", "No especificado"):
                     return data[key]
             return None
 
@@ -158,13 +158,13 @@ class Bet:
                 self.odds = odds
 
         monto = get_field(analysis_data, "Monto_Apostado", "monto", "Monto")
-        if monto:
+        if monto is not None:
             stake = Money.from_string(str(monto))
             if stake:
                 self.stake = stake
 
         ganancia = get_field(analysis_data, "Ganancia_Potencial", "ganancia_potencial", "Ganancia")
-        if ganancia:
+        if ganancia is not None:
             profit = Money.from_string(str(ganancia))
             if profit:
                 self.potential_profit = profit

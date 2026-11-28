@@ -8,6 +8,7 @@ Following Value Object pattern: equality by value, immutable.
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Optional
+import re
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,9 @@ class Money:
         """Validate money value object."""
         if not isinstance(self.amount, Decimal):
             object.__setattr__(self, "amount", Decimal(str(self.amount)))
+
+        if not self.amount.is_finite():
+            raise ValueError("Money amount must be finite")
 
         if self.amount < 0:
             raise ValueError("Money amount cannot be negative")
@@ -54,7 +58,7 @@ class Money:
     def from_string(cls, value: str) -> Optional["Money"]:
         """
         Parse money from string format.
-        Examples: "€50", "$100", "50 EUR", "100.50"
+        Examples: "€50", "$100", "50 EUR", "100.50", "1.234,56 EUR"
         """
         if not value or value == "No especificado":
             return None
@@ -71,20 +75,35 @@ class Money:
                 value = value.replace(symbol, "").strip()
                 break
 
-        # Check for currency code at the end
+        # Accept a currency code before or after the amount.
         parts = value.split()
-        if len(parts) == 2 and len(parts[1]) == 3:
-            currency = parts[1].upper()
-            value = parts[0]
+        if len(parts) == 2:
+            if re.fullmatch(r"[A-Za-z]{3}", parts[1]):
+                currency, value = parts[1].upper(), parts[0]
+            elif re.fullmatch(r"[A-Za-z]{3}", parts[0]):
+                currency, value = parts[0].upper(), parts[1]
 
         # Parse amount
         try:
-            # Remove any remaining non-numeric characters except . and ,
-            value = value.replace(",", ".")
-            amount = Decimal(value)
+            amount = Decimal(cls._normalize_amount(value))
             return cls(amount, currency)
         except (ValueError, ArithmeticError):
             return None
+
+    @staticmethod
+    def _normalize_amount(value: str) -> str:
+        # With both separators, the last is decimal; validate thousands groups.
+        if "," in value and "." in value:
+            decimal_sep = "," if value.rfind(",") > value.rfind(".") else "."
+            thousands_sep = "." if decimal_sep == "," else ","
+            pattern = (
+                rf"[+-]?[0-9]{{1,3}}(?:{re.escape(thousands_sep)}[0-9]{{3}})+"
+                rf"{re.escape(decimal_sep)}[0-9]+"
+            )
+            if not re.fullmatch(pattern, value):
+                raise ValueError("Invalid thousands grouping")
+            value = value.replace(thousands_sep, "")
+        return value.replace(",", ".")
 
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
