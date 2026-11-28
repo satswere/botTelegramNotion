@@ -39,6 +39,7 @@ from infrastructure.notion.notion_file_uploader import NotionFileUploader
 from infrastructure.telegram import TelegramMessageExtractor
 from infrastructure.storage import LocalFileStorage
 from infrastructure.openai import OpenAIImageAnalyzer
+from infrastructure.openai.api_strategy import detect_api_strategy
 
 # Application Layer
 from application.use_cases import ProcessBetImageUseCase, UpdateBetStatusUseCase
@@ -189,12 +190,17 @@ class BotApplication:
         try:
             api_url = os.getenv("OPENAI_API_URL")
             api_key = os.getenv("OPENAI_API_KEY")
-            if not api_url or not api_key:
-                raise ValueError("OPENAI_API_URL o OPENAI_API_KEY no configuradas")
+            api_version = os.getenv("API_VERSION")
+            if not api_url or not api_key or not api_version:
+                raise ValueError(
+                    "OPENAI_API_URL, OPENAI_API_KEY o API_VERSION no configuradas"
+                )
 
             loop = asyncio.new_event_loop()
-            loop.run_until_complete(self._check_openai(api_url, api_key))
-            loop.close()
+            try:
+                loop.run_until_complete(self._check_openai(api_url, api_key, api_version))
+            finally:
+                loop.close()
             self.logger.info("OpenAI: conexión verificada")
         except Exception as e:
             errors.append(f"OpenAI: {e}")
@@ -207,28 +213,30 @@ class BotApplication:
             )
 
     @staticmethod
-    async def _check_openai(api_url: str, api_key: str) -> None:
-        """Send a minimal request to verify OpenAI API connectivity."""
-        headers = {
-            "api-key": api_key,
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": "gpt-4.1",
-            "input": "ping",
-            "max_output_tokens": 1,
-        }
+    async def _check_openai(api_url: str, api_key: str, api_version: str) -> None:
+        """Verify connectivity using the same API configuration as the runtime handler."""
+        strategy = detect_api_strategy(api_url)
+        url = strategy.build_url(api_url, api_version)
+        headers = strategy.get_headers(api_key)
+        payload = strategy.build_text_payload(
+            api_version, "Reply exactly OK.", "You are a helpful assistant."
+        )
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                api_url, headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=10)
+                url, headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=60)
             ) as resp:
                 if resp.status == 401:
                     raise ConnectionError("API key inválida (401 Unauthorized)")
                 if resp.status == 404:
-                    raise ConnectionError("URL de API no encontrada (404)")
-                # 200 o 400 (bad request por payload mínimo) indica conectividad OK
+                    raise ConnectionError(
+                        "Endpoint o despliegue no encontrado (404). "
+                        "Revisa OPENAI_API_URL y API_VERSION; en Responses, "
+                        "API_VERSION debe ser el nombre del despliegue."
+                    )
                 if resp.status >= 500:
                     raise ConnectionError(f"Servidor no disponible (HTTP {resp.status})")
+                if resp.status != 200:
+                    raise ConnectionError(f"Solicitud rechazada por la API (HTTP {resp.status})")
 
     def _setup_infrastructure(self) -> dict:
         """

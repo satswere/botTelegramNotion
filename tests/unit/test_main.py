@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
@@ -17,6 +17,78 @@ def app():
     instance.handlers["image"].process_from_queue = AsyncMock()
     instance.config = {"telegram_token": "synthetic-token"}
     return instance
+
+
+@pytest.fixture
+def openai_request():
+    with patch("main.aiohttp.ClientSession") as client_session:
+        session = MagicMock()
+        response = Mock(status=200)
+        client_session.return_value.__aenter__.return_value = session
+        session.post.return_value.__aenter__.return_value = response
+        yield session.post, response
+
+
+async def test_openai_check_uses_configured_responses_deployment(openai_request):
+    post, _ = openai_request
+    url = "https://example.services.ai.azure.com/openai/v1/responses"
+
+    await BotApplication._check_openai(url, "synthetic-key", "custom-mini-deployment")
+
+    post.assert_called_once()
+    assert post.call_args.args == (url,)
+    assert post.call_args.kwargs["headers"]["api-key"] == "synthetic-key"
+    payload = post.call_args.kwargs["json"]
+    assert payload["model"] == "custom-mini-deployment"
+    assert "input" in payload
+    assert "messages" not in payload
+
+
+async def test_openai_check_uses_chat_completions_strategy(openai_request):
+    post, _ = openai_request
+    url = "https://example.openai.azure.com/openai/deployments/custom/chat/completions"
+
+    await BotApplication._check_openai(url, "synthetic-key", "2024-10-21")
+
+    assert post.call_args.args == (f"{url}?api-version=2024-10-21",)
+    payload = post.call_args.kwargs["json"]
+    assert "messages" in payload
+    assert "input" not in payload
+    assert "model" not in payload
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 500])
+async def test_openai_check_rejects_http_errors(openai_request, status):
+    _, response = openai_request
+    response.status = status
+
+    with pytest.raises(ConnectionError, match=str(status)) as error:
+        await BotApplication._check_openai(
+            "https://example.services.ai.azure.com/openai/v1/responses",
+            "synthetic-key",
+            "custom-mini-deployment",
+        )
+
+    if status == 404:
+        assert "despliegue" in str(error.value)
+
+
+def test_startup_passes_configured_model_to_openai_check(app, monkeypatch):
+    url = "https://example.services.ai.azure.com/openai/v1/responses"
+    monkeypatch.setenv("OPENAI_API_URL", url)
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-key")
+    monkeypatch.setenv("API_VERSION", "custom-mini-deployment")
+    app.config["database_id"] = "synthetic-database"
+    app.infrastructure = {"notion_client": Mock()}
+    app._check_openai = AsyncMock()
+
+    with patch("main.Bot") as bot:
+        bot.return_value.get_me = AsyncMock(return_value=Mock(username="synthetic-bot"))
+        app._validate_connections()
+
+    app._check_openai.assert_awaited_once_with(
+        url, "synthetic-key", "custom-mini-deployment"
+    )
 
 
 @pytest.mark.parametrize("error", [None, RuntimeError("synthetic failure")])

@@ -99,6 +99,8 @@ TIPSTER_DATABASE_ID=tu_database_id_de_tipsters
 
 `OPENAI_API_URL` debe contener el endpoint completo. En la implementación actual, `API_VERSION` se usa como modelo para Responses y como parámetro `api-version` para Chat Completions; debe corresponder al endpoint configurado. `ENVIRONMENT` y `LOG_LEVEL` no modifican la configuración de logging actual.
 
+Para Azure Responses, `API_VERSION` debe ser el **nombre exacto del despliegue** en el recurso indicado por `OPENAI_API_URL`, que puede diferir del nombre del modelo en el catálogo. Un error 404 puede indicar un endpoint incorrecto o un despliegue inexistente en ese recurso.
+
 ### 3. Ejecutar el Bot
 
 ```powershell
@@ -106,6 +108,8 @@ python main.py
 ```
 
 El arranque comprueba conexiones reales con Telegram, Notion y el proveedor de IA. El procesamiento sube las imágenes y crea registros en Notion.
+
+La comprobación de IA envía una solicitud de texto con la misma configuración, autenticación y formato de API usados durante el procesamiento. Una respuesta HTTP distinta de 200 detiene el arranque; no se considera una conexión válida.
 
 ### 4. Tests
 
