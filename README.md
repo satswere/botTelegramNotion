@@ -13,6 +13,7 @@ Bot de Telegram que recibe imágenes de tickets de apuestas, las analiza con IA 
 
 - ✅ **Análisis Automático con IA**: OpenAI GPT-4 Vision extrae 12 campos de tickets de apuestas
 - ✅ **Integración Completa con Notion**: Creación de registros con archivos adjuntos reales
+- ✅ **Integridad de Datos**: Validación antes de crear la apuesta, fechas opcionales y origen del reenvío preservado
 - ✅ **Cola de Procesamiento**: Recepción de múltiples imágenes y procesamiento secuencial
 - ✅ **Arquitectura Limpia**: Clean Architecture con separación clara de capas
 - ✅ **Pruebas Automatizadas**: Flujos locales con mocks e integraciones reales opt-in
@@ -27,11 +28,22 @@ Bot de Telegram que recibe imágenes de tickets de apuestas, las analiza con IA 
 5. **Selección** - Opción apostada
 6. **Cuota** - Cuota decimal
 7. **Monto_Apostado** - Importe con símbolo de moneda
-8. **Ganancia_Potencial** - Ganancia esperada
-9. **Estado_Apuesta** - Pendiente/Ganada/Perdida
+8. **Ganancia_Potencial** - Retorno bruto potencial, incluido el importe apostado
+9. **Estado_Apuesta** - Pendiente/Ganada/Perdida/Anulada/Cashout
 10. **Numero_Apuestas** - Simple (1) o Combinada (2+)
-11. **Fecha_Evento** - Fecha del evento
+11. **Fecha_Evento** - Fecha del evento, opcional (ISO 8601 o DD/MM/AAAA)
 12. **Casa_Apuestas** - Nombre de la casa de apuestas
+
+### Integridad antes del registro
+
+- El análisis debe ser un objeto JSON válido. Se exigen evento, importe positivo (0.01–1,000,000) y cuota finita (1.01–1000). Los datos inválidos producen un error, no una apuesta con valores inventados.
+- `Ganancia_Potencial` representa el **retorno bruto**; el dominio y la respuesta al usuario usan **beneficio neto** (retorno menos importe). Si falta el retorno, se calcula a partir del importe y la cuota. Si el retorno extraído no es interpretable, es menor al importe o difiere más de 0.01 del cálculo esperado, se usa el cálculo teórico y se registra una advertencia, conservando el análisis original. Se siguen rechazando monedas distintas y entidades inconsistentes creadas fuera de esta normalización. El beneficio potencial no representa el pago real de una apuesta liquidada.
+- Sin moneda explícita se usa EUR; un retorno sin moneda hereda la del importe apostado. El campo numérico de Notion no almacena por separado la moneda.
+- Sin fecha reconocida se omite `Fecha` en Notion. Una fecha extraída inválida genera una advertencia sin bloquear el registro ni sustituirse por la fecha actual; si ya existía una fecha válida, se conserva.
+- Un estado desconocido se rechaza. Ganada, Perdida, Anulada y Cashout son estados finales para el caso de uso de actualización.
+- El reenvío conserva su origen para vincular el Tipster; un mensaje propio usa `Personal`. Véase [la configuración de Tipster](docs/TIPSTER_RELATION_SETUP.md).
+
+Esta validación precede a la creación de la apuesta y del Tipster. La imagen se sube antes del análisis; un análisis rechazado todavía puede dejar un archivo subido sin apuesta asociada.
 
 ## 🏗️ Arquitectura
 
@@ -122,7 +134,7 @@ python -m pytest tests -q
 python -m pytest tests --cov=domain --cov=application --cov=infrastructure --cov=presentation --cov=main --cov-report=term
 ```
 
-Resultado local de la auditoría: **191 pruebas aprobadas, 3 integraciones omitidas y 68% de cobertura agregada** de los módulos indicados. Los dobles de prueba no validan las APIs reales. No se ha construido la imagen Docker ni certificado otros entornos.
+La suite local incluye regresiones de validación, retorno bruto/beneficio neto, fechas, estados y reenvíos hasta el mapeo de Notion. Los comandos anteriores muestran el recuento y la cobertura de la versión ejecutada; los dobles de prueba no validan las APIs reales. No se ha construido la imagen Docker ni certificado otros entornos.
 
 Las integraciones reales requieren habilitación explícita y credenciales independientes. **Crean páginas y no las eliminan automáticamente**: utiliza exclusivamente una base desechable con el esquema esperado. Configura `NOTION_TEST_TOKEN` y `NOTION_TEST_DATABASE_ID` en el entorno de la terminal, sin guardar secretos en scripts ni en el repositorio.
 
@@ -156,7 +168,7 @@ La fixture rechaza un ID igual a `NOTION_DATABASE_ID`, incluso con diferencias d
 4. **Crea registro** en Notion con imagen adjunta
 5. **Responde** con detalles completos
 
-**Ejemplo de respuesta:**
+**Extracto de respuesta** (importe $100, cuota 2.50, retorno bruto $250):
 
 ```text
 ✅ Apuesta procesada exitosamente!
@@ -165,10 +177,8 @@ La fixture rechaza un ID igual a `NOTION_DATABASE_ID`, incluso con diferencias d
 🎲 Tipo: Ganador Partido
 📊 Cuota: 2.50
 💰 Importe: $100.00
-💎 Ganancia potencial: $250.00
+💎 Ganancia potencial: $150.00
 🔄 Estado: Pendiente
-
-🔗 Ver en Notion
 ```
 
 ## 📁 Estructura del Proyecto
@@ -249,7 +259,7 @@ Ver [docs/LOGGING.md](docs/LOGGING.md) para guía completa.
 - **Clean Architecture**: Separación estricta de capas
 - **Type Hints**: En todas las funciones
 - **Docstrings**: Formato Google style
-- **Tests**: Objetivo de cobertura 85%; la medición actual está por debajo
+- **Tests**: Objetivo de cobertura 85%; medir con el comando de cobertura anterior
 - **Commits**: Conventional Commits
 
 Ver [CONTRIBUTING.md](CONTRIBUTING.md) para guía completa de desarrollo.

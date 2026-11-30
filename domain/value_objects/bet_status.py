@@ -43,11 +43,12 @@ class BetStatus:
         return self._status == BetStatusType.PENDING
 
     def is_settled(self) -> bool:
-        """Check if bet is settled (won/lost/void)."""
+        """Check if bet is settled (won/lost/void/cashout)."""
         return self._status in (
             BetStatusType.WON,
             BetStatusType.LOST,
             BetStatusType.VOID,
+            BetStatusType.CASHOUT,
         )
 
     def is_won(self) -> bool:
@@ -75,18 +76,17 @@ class BetStatus:
         Parse status from string.
         Accepts: "Pendiente", "Ganada", "Perdida", "Anulada", "Cashout"
         """
-        if not value:
+        if not isinstance(value, str) or not value.strip():
             return None
 
-        value = value.strip()
+        value = value.strip().casefold()
 
         # Map strings to enum values
         status_map = {
-            "Pendiente": BetStatusType.PENDING,
-            "Ganada": BetStatusType.WON,
-            "Perdida": BetStatusType.LOST,
-            "Anulada": BetStatusType.VOID,
-            "Cashout": BetStatusType.CASHOUT,
+            "pendiente": BetStatusType.PENDING,
+            "ganada": BetStatusType.WON,
+            "perdida": BetStatusType.LOST,
+            "anulada": BetStatusType.VOID,
             # English alternatives
             "pending": BetStatusType.PENDING,
             "won": BetStatusType.WON,
@@ -97,7 +97,7 @@ class BetStatus:
 
         status_type = status_map.get(value)
         if not status_type:
-            return cls(BetStatusType.PENDING)  # Default to pending
+            return None
 
         return cls(status_type)
 

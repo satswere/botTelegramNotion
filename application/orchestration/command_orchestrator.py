@@ -124,26 +124,12 @@ class CommandOrchestrator:
             # Validar que el estado sea válido
             status_enum = BetStatus.from_string(new_status)
 
-            # from_string devuelve PENDING por defecto si no reconoce el estado
-            # Verificamos que el string original coincida con algún estado válido
-            valid_statuses = [
-                "Pendiente",
-                "Ganada",
-                "Perdida",
-                "Anulada",
-                "Cashout",
-                "pending",
-                "won",
-                "lost",
-                "void",
-                "cashout",
-            ]
-            if new_status not in valid_statuses:
+            if status_enum is None:
                 return {"success": False, "error": f"Estado inválido: {new_status}"}
 
             # Ejecutar use case
             success = await self._update_bet_status_use_case.execute(
-                bet_id=bet_id, new_status=status_enum
+                bet_id=bet_id, new_status=status_enum.display_name
             )
 
             if success:

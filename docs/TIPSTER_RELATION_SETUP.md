@@ -12,7 +12,7 @@ El campo "Tipster" puede configurarse como una **Relación** (Relation) a otra b
 ### Paso 1: Crear Base de Datos de Tipsters
 
 1. En Notion, crea una nueva base de datos llamada "Tipsters"
-2. Asegúrate de que tenga una columna **Nombre** (tipo: Title)
+2. Asegúrate de que tenga una columna principal (tipo: Title); se recomienda **Nombre**. El guardado detecta su nombre automáticamente.
 3. Copia el **ID de la base de datos** (está en la URL)
 
 ### Paso 2: Configurar la Relación en tu Base de Apuestas
@@ -36,16 +36,20 @@ TIPSTER_DATABASE_ID=tu_id_de_base_de_datos_tipsters_aqui
 El bot ahora:
 
 1. **Si NO es un reenvío** → Busca/crea un tipster llamado "Personal"
-2. **Si ES un reenvío** → Busca/crea un tipster con el nombre del remitente
+2. **Si ES un reenvío** → Busca/crea un tipster con el nombre visible del origen: nombre del remitente, su `@usuario`, título del canal o su `@usuario`, según los datos disponibles
+
+La metadata del reenvío se conserva desde Telegram hasta el registro. No se consulta Telegram para reconstruir un origen que no esté disponible.
 
 ### Proceso de Vinculación
 
-```python
-# El bot automáticamente:
+```text
+El bot automáticamente:
 1. Busca si el tipster ya existe en la base de Tipsters
 2. Si existe → Lo vincula a la apuesta
 3. Si NO existe → Lo crea automáticamente y luego lo vincula
 ```
+
+La apuesta se valida antes de buscar o crear el Tipster. Al leer una apuesta, el repositorio expone la relación como `tipster_ids` (IDs de páginas), no como un nombre ni una opción select.
 
 ## 📊 Estructura de la Base de Tipsters
 
@@ -67,13 +71,15 @@ Si **NO** quieres usar una base de datos separada:
 1. **NO** agregues `TIPSTER_DATABASE_ID` en `.env`
 2. El bot automáticamente agregará la información del tipster en el campo "Mercado" como texto:
 
-```
+```text
 Mercado: Over 2.5 goles
 
 📊 Deporte: Fútbol
 🏆 Liga: No identificado
 👤 Tipster: Personal
 ```
+
+También se usa esta alternativa de texto si no se puede consultar o crear el Tipster (por ejemplo, por falta de permisos o de una propiedad Title); el fallo queda registrado en el log. Comparte ambas bases con la integración de Notion para permitir la vinculación.
 
 ## 🧪 Ejemplo de Uso
 
@@ -122,9 +128,9 @@ Para verificar que funciona correctamente:
 
 ### Error: "Cannot find property Nombre in Tipster database"
 
-**Causa**: Tu base de Tipsters no tiene una columna "Nombre" de tipo Title.
+El flujo de guardado detecta la propiedad Title y no exige que se llame "Nombre".
 
-**Solución**: Asegúrate de que la base de Tipsters tenga una columna principal llamada "Nombre" (tipo: Title).
+**Comprobación**: Verifica que la base tenga una propiedad Title y que la integración tenga acceso a su esquema. Sin acceso o sin título detectable, se registra un aviso y se conserva el nombre del Tipster en "Mercado".
 
 ## 📝 Notas
 

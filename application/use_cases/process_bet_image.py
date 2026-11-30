@@ -79,7 +79,8 @@ class ProcessBetImageUseCase:
                 image_filename=image_dto.filename,
                 image_file_path=image_dto.file_path,
                 analysis_data=analysis_data,
-                message_metadata=message_dto.forward_metadata,
+                message_metadata={"forwarding": message_dto.forward_metadata}
+                if message_dto.forward_metadata else None,
                 notion_file_id=notion_file_id,
             )
 
@@ -119,8 +120,8 @@ class ProcessBetImageUseCase:
 5. **Seleccion:** La elección del apostador (ej: "Barcelona", "Más de 2.5 goles", "Sí")
 6. **Cuota:** La cuota asociada a la apuesta (ej: "1.75", "2.10")
 7. **Monto_Apostado:** Cantidad en la moneda definida (ej: "€20", "€50"). IMPORTANTE: Extrae este valor de la imagen, no uses un valor por defecto
-8. **Ganancia_Potencial:** Cantidad que se puede ganar (ej: "€35", "€105")
-9. **Estado_Apuesta:** Estado actual del ticket. USA SOLO: "Ganada", "Perdida" o "Pendiente" (no uses otros estados)
+8. **Ganancia_Potencial:** Retorno bruto potencial, incluyendo el importe apostado (ej: importe €50 y cuota 1.80 => €90). No es el beneficio neto ni el pago efectivo de una apuesta liquidada.
+9. **Estado_Apuesta:** Estado actual del ticket: "Ganada", "Perdida", "Pendiente", "Anulada" o "Cashout".
 10. **Numero_Apuestas:** El número total de apuestas en el ticket. Si es una sola apuesta, pon 1. Si hay múltiples apuestas combinadas, pon el número total (ej: 2, 3, 4, etc.)
 11. **Fecha_Evento:** Fecha del evento deportivo si es visible (formato: "YYYY-MM-DD" o "DD/MM/YYYY")
 12. **Casa_Apuestas:** Nombre de la casa de apuestas visible en la imagen (ej: "bet365", "Codere", "Betway", "Sportium")
@@ -151,7 +152,7 @@ Debes devolver SIEMPRE un objeto JSON con esta estructura exacta:
 3. Mantén los nombres de los campos EXACTAMENTE como se muestran (con mayúsculas y guiones bajos).
 4. Las cuotas deben ser strings con formato decimal (ej: "1.90", "2.10").
 5. Los montos deben incluir el símbolo de la moneda (ej: "€50", "€100") y deben ser extraídos de la imagen.
-6. El estado de la apuesta SOLO puede ser: "Ganada", "Perdida" o "Pendiente".
+6. El estado de la apuesta SOLO puede ser: "Ganada", "Perdida", "Pendiente", "Anulada" o "Cashout".
 7. El Mercado y la Selección son CAMPOS DIFERENTES: Mercado es el tipo de apuesta, Selección es la opción elegida.
 8. Deporte: Identificar el deporte específico (ej: "Baloncesto", "Fútbol", "Tenis"). Si no se puede identificar, usar "No identificado".
 9. Numero_Apuestas debe ser un número entero (1 para simple, 2+ para combinada).
@@ -182,42 +183,11 @@ Debes devolver SIEMPRE un objeto JSON con esta estructura exacta:
             if not isinstance(parsed_data, dict):
                 raise ValueError("Analysis must be a JSON object")
             
-            # Normalizar nombres de campos a los esperados por el repositorio
-            normalized = {}
-            field_mapping = {
-                "ID_Ticket": "ID_Ticket",
-                "Deporte": "Deporte",
-                "Evento": "Evento",
-                "Mercado": "Mercado",
-                "Seleccion": "Seleccion",
-                "Cuota": "Cuota",
-                "Monto_Apostado": "Monto_Apostado",
-                "Ganancia_Potencial": "Ganancia_Potencial",
-                "Estado_Apuesta": "Estado_Apuesta",
-                "Numero_Apuestas": "Numero_Apuestas",
-                "Fecha_Evento": "Fecha_Evento",
-                "Casa_Apuestas": "Casa_Apuestas",
-            }
-            
-            for key, normalized_key in field_mapping.items():
-                if key in parsed_data:
-                    normalized[normalized_key] = parsed_data[key]
-            
-            return normalized if normalized else parsed_data
+            return parsed_data
             
         except ValueError:
-            logger.warning("Analysis is not a JSON object; preserving raw response")
-            # If not valid JSON, return raw result wrapped
-            return {
-                "raw_analysis": analysis_result,
-                "Evento": "No especificado",
-                "Mercado": "No especificado",
-                "Seleccion": "No especificado",
-                "Cuota": "No especificado",
-                "Monto_Apostado": "No especificado",
-                "Ganancia_Potencial": "No especificado",
-                "Estado_Apuesta": "Pendiente",
-            }
+            logger.warning("Analysis rejected: expected a JSON object")
+            raise ValueError("Analysis must be a valid JSON object") from None
 
     async def _cleanup_temp_file(self, filename: str) -> None:
         """

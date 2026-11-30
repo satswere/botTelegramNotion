@@ -4,7 +4,6 @@ Update Bet Status Use Case
 Handles updating the status of an existing bet.
 """
 
-from domain.entities import Bet
 from domain.value_objects import BetStatus
 from domain.repositories import IBetRepository
 from domain.services import BetValidator
@@ -46,16 +45,17 @@ class UpdateBetStatusUseCase:
         if not status:
             raise ValueError(f"Invalid status: {new_status}")
 
+        current_status = BetStatus.from_string(bet.get("status"))
+        if current_status is None:
+            raise ValueError("Invalid stored bet status")
+
         # Validate transition
         is_valid, error_msg = BetValidator.validate_status_transition(
-            bet.status, status
+            current_status, status
         )
 
         if not is_valid:
             raise ValueError(error_msg)
-
-        # Update status
-        bet.update_status(status)
 
         # Persist changes
         return await self._bet_repository.update_status(bet_id, str(status))

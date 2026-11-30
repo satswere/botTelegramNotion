@@ -8,12 +8,12 @@ Maneja errores de API y proporciona logging detallado.
 import asyncio
 import json
 import logging
-import math
 from typing import Dict, Any, Optional, List
-from datetime import datetime
 from notion_client import Client
 from notion_client.errors import APIResponseError
-from domain.value_objects import Money
+from domain.entities import Bet
+from domain.services import BetValidator
+from domain.value_objects import BetStatus
 from tenacity import (
     retry,
     stop_after_attempt,
@@ -46,7 +46,7 @@ class NotionBetRepository:
         before_sleep=before_sleep_log(logger, logging.WARNING),
         reraise=True,
     )
-    async def save(self, bet_data) -> str:
+    async def save(self, bet_data: Bet | Dict[str, Any]) -> str:
         """
         Guarda una apuesta en Notion.
 
@@ -60,15 +60,9 @@ class NotionBetRepository:
             NotionRepositoryError: Si falla la creación
         """
         try:
-            # Convertir objeto Bet a diccionario si es necesario
-            if hasattr(bet_data, '__dict__') and not isinstance(bet_data, dict):
-                bet_dict = self._bet_to_dict(bet_data)
-            else:
-                bet_dict = bet_data
-            
             logger.debug("Guardando apuesta en Notion")
             # El mapeo puede consultar y crear tipsters mediante el cliente sincrono.
-            properties = await asyncio.to_thread(self._map_to_notion_properties, bet_dict)
+            properties = await asyncio.to_thread(self._map_to_notion_properties, bet_data)
 
             response = await asyncio.to_thread(
                 self.client.pages.create,
@@ -84,6 +78,9 @@ class NotionBetRepository:
                 logger.error(error_msg)
                 raise NotionRepositoryError(error_msg)
 
+        except ValueError:
+            logger.warning("Datos de apuesta invalidos; no se guardaron en Notion")
+            raise
         except APIResponseError as e:
             logger.error("Error de API de Notion (%s)", e.code)
             raise NotionRepositoryError("Error de Notion API") from e
@@ -139,12 +136,16 @@ class NotionBetRepository:
         Raises:
             NotionRepositoryError: Si falla la actualización
         """
+        status = BetStatus.from_string(new_status)
+        if status is None:
+            logger.warning("Estado de apuesta invalido; no se actualizo Notion")
+            raise ValueError("Invalid bet status")
         try:
             logger.debug(f"Actualizando estado de {bet_id} a {new_status}")
             await asyncio.to_thread(
                 self.client.pages.update,
                 page_id=bet_id,
-                properties={"Resultado": {"select": {"name": new_status}}},
+                properties={"Resultado": {"select": {"name": status.display_name}}},
             )
             logger.info(f"Estado actualizado: {bet_id} -> {new_status}")
             return True
@@ -329,25 +330,7 @@ class NotionBetRepository:
         return cursor
 
     @staticmethod
-    def _extract_amount(bet_data: Dict[str, Any], analyzed_data: Dict[str, Any]) -> float:
-        monto_value = bet_data.get("amount")
-        if monto_value is None:
-            monto_value = next((
-                analyzed_data[key] for key in ("Monto_Apostado", "monto", "Monto")
-                if analyzed_data.get(key) is not None
-                and str(analyzed_data[key]).strip() not in ("", "No especificado")
-            ), None)
-        money = Money.from_string(str(monto_value)) if monto_value is not None else None
-        amount = float(money.amount) if money is not None else 0.0
-        if money is None or not math.isfinite(amount):
-            logger.warning("Importe ausente o invalido; se conserva el valor por defecto 0")
-            return 0.0
-        return amount
-
-    def _map_to_notion_properties(self, bet_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Mapea datos de apuesta a propiedades de Notion"""
-
-        # Parsear análisis si viene como string JSON
+    def _parse_analysis(bet_data: Dict[str, Any]) -> Dict[str, Any]:
         analyzed_data = bet_data.get("analyzed_data", {})
         if isinstance(analyzed_data, str):
             try:
@@ -355,14 +338,45 @@ class NotionBetRepository:
                     analyzed_data.replace("```json", "").replace("```", "").strip()
                 )
             except (ValueError, TypeError):
-                analyzed_data = None
+                raise ValueError("Invalid analysis JSON") from None
         if not isinstance(analyzed_data, dict):
-            logger.warning("Analisis no es un objeto JSON; se usan los valores disponibles")
-            analyzed_data = {}
+            raise ValueError("Analysis must be a JSON object")
+        return analyzed_data
 
-        # Valores por defecto
-        title = bet_data.get("event", bet_data.get("title", "Apuesta"))
-        event = analyzed_data.get("Evento", title)
+    @staticmethod
+    def _normalize_bet(bet_data: Dict[str, Any], analyzed_data: Dict[str, Any]) -> Bet:
+        analysis = analyzed_data.copy()
+        aliases = {
+            "Evento": ("event", "title", "evento"),
+            "Cuota": ("odds", "cuota"),
+            "Monto_Apostado": ("amount", "monto"),
+            "Estado_Apuesta": ("status",),
+            "Fecha_Evento": ("event_date",),
+            "currency": ("currency",),
+        }
+        for field, keys in aliases.items():
+            for key in keys:
+                if key in bet_data:
+                    analysis[field] = bet_data[key]
+                    break
+        bet = Bet()
+        bet.update_from_analysis(analysis)
+        return bet
+
+    def _map_to_notion_properties(self, bet_data: Bet | Dict[str, Any]) -> Dict[str, Any]:
+        """Valida los datos antes de mapearlos o realizar operaciones de Notion."""
+        if isinstance(bet_data, Bet):
+            bet = bet_data
+            bet_data = self._bet_to_dict(bet)
+            analyzed_data = self._parse_analysis(bet_data)
+        else:
+            analyzed_data = self._parse_analysis(bet_data)
+            bet = self._normalize_bet(bet_data, analyzed_data)
+        BetValidator.validate_or_raise(bet)
+        if bet.stake is None or bet.odds is None:
+            raise ValueError("Stake and odds are required")
+
+        event = bet.event
         
         # Buscar Mercado y Selección (en mayúsculas y minúsculas para compatibilidad)
         market = (
@@ -376,21 +390,8 @@ class NotionBetRepository:
             or bet_data.get("selection", "No especificado")
         )
         
-        # Cuota
-        try:
-            cuota_value = (
-                analyzed_data.get("Cuota") 
-                or analyzed_data.get("cuota") 
-                or bet_data.get("odds", "0")
-            )
-            odds = float(str(cuota_value).replace(",", "."))
-            if not math.isfinite(odds):
-                raise ValueError("Cuota no finita")
-        except (ValueError, TypeError):
-            logger.warning("Cuota ausente o invalida; se conserva el valor por defecto 0")
-            odds = 0.0
-
-        amount = self._extract_amount(bet_data, analyzed_data)
+        odds = float(bet.odds.value)
+        amount = float(bet.stake.amount)
 
         # TIPO DE APUESTA: Simple si 1 apuesta, Combinada si más de 1
         numero_apuestas = analyzed_data.get("Numero_Apuestas", 1)
@@ -423,25 +424,19 @@ class NotionBetRepository:
         else:
             liga = "No identificado"
 
-        # ESTADO: Normalizar a Pendiente, Ganada o Perdida ESTRICTAMENTE
-        estado_raw = bet_data.get("status", analyzed_data.get("Estado_Apuesta", "Pendiente"))
-        if isinstance(estado_raw, str):
-            estado_lower = estado_raw.lower().strip()
-            if "ganada" in estado_lower or "won" in estado_lower or "win" in estado_lower:
-                estado = "Ganada"
-            elif "perdida" in estado_lower or "lost" in estado_lower or "lose" in estado_lower:
-                estado = "Perdida"
-            else:
-                estado = "Pendiente"
-        else:
-            estado = "Pendiente"
+        estado = bet.status.display_name
         
         # TIPSTER: "Personal" si no es reenvío
         is_forwarded = bet_data.get("message_metadata") and bet_data.get("message_metadata", {}).get("is_forwarded", False)
         if is_forwarded:
             # Obtener nombre del tipster del forward_metadata
             forward_meta = bet_data.get("message_metadata", {})
-            tipster = forward_meta.get("sender_name", "Desconocido")
+            tipster = (
+                forward_meta.get("origin_display_name")
+                or forward_meta.get("origin_sender_name")
+                or forward_meta.get("origin_chat_title")
+                or "Desconocido"
+            )
         else:
             tipster = "Personal"
         
@@ -458,7 +453,6 @@ class NotionBetRepository:
             "Evento / Selección": {
                 "title": [{"text": {"content": event_with_league[:100]}}]  # Max 100 chars
             },
-            "Fecha": {"date": {"start": datetime.now().isoformat()[:10]}},
             "Resultado": {"select": {"name": estado}},
             "Casa de apuestas": {
                 "select": {"name": casa_apuestas}
@@ -469,6 +463,8 @@ class NotionBetRepository:
             "Cuota": {"number": odds},
             "Importe apostado": {"number": amount},
         }
+        if bet.event_date is not None:
+            properties["Fecha"] = {"date": {"start": bet.event_date.isoformat()}}
         
         # Agregar información adicional en el campo Mercado
         info_adicional = f"\n\n📊 Deporte: {deporte}\n🏆 Liga: {liga}"
@@ -538,16 +534,17 @@ class NotionBetRepository:
                 "bet_type": self._extract_select(props.get("Tipo de apuesta")),
                 "league": self._extract_select(props.get("Liga / Competición")),
                 "sport": self._extract_select(props.get("Deporte")),
-                "tipster": self._extract_select(props.get("Tipster")),
+                "tipster_ids": [item["id"] for item in props.get("Tipster", {}).get("relation", [])],
                 "market": self._extract_rich_text(props.get("Mercado")),
                 "selection": self._extract_rich_text(props.get("Seleccion")),
                 "odds": props.get("Cuota", {}).get("number", 0),
                 "amount": props.get("Importe apostado", {}).get("number", 0),
                 "created_at": page.get("created_time"),
+                "event_date": (props.get("Fecha", {}).get("date") or {}).get("start"),
             }
         except Exception as e:
-            logger.error(f"Error mapeando página de Notion: {e}")
-            return {}
+            logger.error("Error mapeando pagina de Notion (%s)", type(e).__name__)
+            raise NotionRepositoryError("Error mapeando pagina de Notion") from e
 
     def _extract_select(self, prop: Optional[Dict]) -> str:
         """Extrae valor de propiedad select"""
@@ -561,7 +558,7 @@ class NotionBetRepository:
             return prop["rich_text"][0]["text"]["content"]
         return ""
 
-    def _bet_to_dict(self, bet) -> Dict[str, Any]:
+    def _bet_to_dict(self, bet: Bet) -> Dict[str, Any]:
         """
         Convierte un objeto Bet a diccionario compatible con _map_to_notion_properties.
         
@@ -571,45 +568,20 @@ class NotionBetRepository:
         Returns:
             Diccionario con datos de la apuesta
         """
-        # Obtener diccionario base del objeto Bet
-        bet_dict = bet.to_dict()
-        
-        # Adaptar al formato esperado por _map_to_notion_properties
         result = {
-            "title": bet_dict.get("event", "Apuesta"),
-            "event": bet_dict.get("event", "No especificado"),
-            "bet_type": bet_dict.get("bet_type", "Simple"),
-            "status": bet_dict.get("status", {}).get("value", "Pendiente") if isinstance(bet_dict.get("status"), dict) else str(bet_dict.get("status", "Pendiente")),
+            "event": bet.event,
+            "bet_type": bet.bet_type,
+            "status": bet.status.display_name,
             "bookmaker": "bet365",  # Default
+            "odds": bet.odds.value if bet.odds else None,
+            "amount": bet.stake.amount if bet.stake else None,
+            "currency": bet.stake.currency if bet.stake else None,
+            "event_date": bet.event_date.isoformat() if bet.event_date else None,
+            "message_metadata": bet.forward_metadata.to_dict() if bet.forward_metadata else None,
+            "analyzed_data": bet.raw_analysis if bet.raw_analysis is not None else {},
         }
-        
-        # Agregar cuota si existe
-        if bet_dict.get("odds"):
-            odds_data = bet_dict["odds"]
-            if isinstance(odds_data, dict):
-                result["odds"] = odds_data.get("value", 0)
-            else:
-                result["odds"] = float(odds_data) if odds_data else 0
-        
-        # Agregar monto si existe
-        if bet_dict.get("stake"):
-            stake_data = bet_dict["stake"]
-            if isinstance(stake_data, dict):
-                result["amount"] = stake_data.get("amount", 0)
-            else:
-                result["amount"] = float(stake_data) if stake_data else 0
-        
-        # Agregar información de imágenes si existen
-        if bet_dict.get("images") and len(bet_dict["images"]) > 0:
-            first_image = bet_dict["images"][0]
-            result["filename"] = first_image.get("filename", "image.jpg")
-            
-            # Buscar notion_file_id en la imagen
-            if first_image.get("notion_file_id"):
-                result["file_upload_id"] = first_image["notion_file_id"]
-        
-        # Agregar datos del análisis si existen
-        if hasattr(bet, 'raw_analysis') and bet.raw_analysis:
-            result["analyzed_data"] = bet.raw_analysis
+        if bet.primary_image:
+            result["filename"] = bet.primary_image.filename
+            result["file_upload_id"] = bet.primary_image.notion_file_id
         
         return result

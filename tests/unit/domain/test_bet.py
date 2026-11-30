@@ -8,6 +8,7 @@ from datetime import datetime
 
 from domain.entities import Bet, BetImage, ForwardMetadata
 from domain.value_objects import Money, Odds, BetStatus
+from domain.services import BetValidator
 
 
 class TestBet:
@@ -101,7 +102,7 @@ class TestBet:
             "tipo_apuesta": "1X2",
             "cuota": "2.50",
             "monto": "€100",
-            "ganancia_potencial": "€150",
+            "ganancia_potencial": "€250",
             "estado": "Pendiente",
         }
 
@@ -113,6 +114,114 @@ class TestBet:
         assert bet.stake.amount == Decimal("100")
         assert bet.potential_profit.amount == Decimal("150")
         assert bet.status.is_pending()
+
+    @pytest.mark.parametrize("date, expected", [
+        ("2024-12-20", datetime(2024, 12, 20)),
+        ("20/12/2024", datetime(2024, 12, 20)),
+        (None, None),
+        ("No especificado", None),
+    ])
+    def test_event_date_from_analysis(self, date, expected):
+        bet = Bet()
+        bet.update_from_analysis({"Fecha_Evento": date})
+        assert bet.event_date == expected
+
+    @pytest.mark.parametrize("date, previous", [
+        ("31/02/2024", None),
+        ("private-date", None),
+        ("private-date", datetime(2024, 12, 20)),
+    ])
+    def test_invalid_optional_date_is_ignored_with_warning(self, date, previous, caplog):
+        bet = Bet(event_date=previous)
+        analysis = {"Fecha_Evento": date}
+
+        bet.update_from_analysis(analysis)
+
+        assert bet.event_date == previous
+        assert bet.raw_analysis == analysis
+        assert any(
+            record.levelname == "WARNING" and "Fecha_Evento" in record.message
+            for record in caplog.records
+        )
+        assert date not in caplog.text
+
+    @pytest.mark.parametrize("analysis", [
+        {"Estado_Apuesta": "unknown"},
+        {"Cuota": "NaN"},
+        {"Cuota": "Infinity"},
+        {"Monto_Apostado": "invalid"},
+        {"Ganancia_Potencial": "90"},
+        {"Monto_Apostado": "USD 50", "Ganancia_Potencial": "EUR 90"},
+        {"Monto_Apostado": "USD 50", "Cuota": "1.80", "Ganancia_Potencial": "EUR 90"},
+        {"Monto_Apostado": "50", "Ganancia_Potencial": "40"},
+        {"Monto_Apostado": "50", "Ganancia_Potencial": "invalid"},
+    ])
+    def test_invalid_analysis_raises(self, analysis):
+        with pytest.raises(ValueError):
+            Bet().update_from_analysis(analysis)
+
+    @pytest.mark.parametrize("gross", ["90", None, "No especificado"])
+    def test_gross_return_is_converted_to_net_profit_in_stake_currency(self, gross):
+        bet = Bet()
+        bet.update_from_analysis({
+            "Evento": "Test", "Monto_Apostado": "USD 50", "Cuota": "1.80",
+            "Ganancia_Potencial": gross,
+        })
+        BetValidator.validate_or_raise(bet)
+        assert bet.potential_profit == Money(Decimal("40"), "USD")
+        assert bet.expected_return == Money(Decimal("90"), "USD")
+
+    @pytest.mark.parametrize("gross, expected_profit, warned", [
+        ("89.99", "39.99", False),
+        ("90.01", "40.01", False),
+        ("90.02", "40", True),
+        ("40", "40", True),
+        ("0", "40", True),
+        ("private-return", "40", True),
+    ])
+    def test_analysis_return_is_normalized_without_losing_raw_data(
+        self, gross, expected_profit, warned, caplog
+    ):
+        bet = Bet()
+        analysis = {
+            "Evento": "private-event", "Monto_Apostado": "USD 50", "Cuota": "1.80",
+            "Ganancia_Potencial": gross,
+        }
+
+        bet.update_from_analysis(analysis)
+
+        BetValidator.validate_or_raise(bet)
+        assert bet.potential_profit == Money(Decimal(expected_profit), "USD")
+        assert bet.raw_analysis["Ganancia_Potencial"] == gross
+        assert any(
+            record.levelname == "WARNING" and "Ganancia_Potencial" in record.message
+            for record in caplog.records
+        ) is warned
+        assert "private-event" not in caplog.text
+        assert "private-return" not in caplog.text
+
+    @pytest.mark.parametrize("field", ["Evento", "Monto_Apostado", "Cuota"])
+    def test_persistence_validation_requires_core_fields(self, field):
+        analysis = {"Evento": "Test", "Monto_Apostado": "50", "Cuota": "1.80"}
+        del analysis[field]
+        bet = Bet()
+        bet.update_from_analysis(analysis)
+        with pytest.raises(ValueError, match="required"):
+            BetValidator.validate_or_raise(bet)
+
+    @pytest.mark.parametrize("gross, valid", [("89.99", True), ("90.01", True), ("90.02", False)])
+    def test_profit_consistency_rounding_tolerance(self, gross, valid):
+        bet = Bet(
+            event="Test", stake=Money(Decimal("50")), odds=Odds(Decimal("1.80")),
+            potential_profit=Money(Decimal(gross) - Decimal("50")),
+        )
+        assert BetValidator.validate_bet(bet)[0] is valid
+
+    def test_profit_currency_must_match_stake(self):
+        bet = Bet(event="Test", stake=Money(Decimal("50"), "EUR"), odds=Odds(Decimal("1.8")),
+                  potential_profit=Money(Decimal("40"), "USD"))
+        with pytest.raises(ValueError, match="same currency"):
+            BetValidator.validate_or_raise(bet)
 
     def test_is_from_forwarded_message(self):
         """Test checking if bet is from forwarded message."""

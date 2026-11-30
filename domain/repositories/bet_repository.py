@@ -7,6 +7,8 @@ Permite cambiar el backend (Notion, PostgreSQL, MongoDB) sin afectar la lógica.
 
 from typing import Protocol, Optional, Dict, Any
 
+from ..entities import Bet
+
 
 class IBetRepository(Protocol):
     """
@@ -26,12 +28,12 @@ class IBetRepository(Protocol):
         >>> bet = await repository.find_by_id(bet_id)
     """
 
-    async def save(self, bet_data: Dict[str, Any]) -> str:
+    async def save(self, bet_data: Bet | Dict[str, Any]) -> str:
         """
         Guarda una apuesta y retorna su ID único.
 
         Args:
-            bet_data: Diccionario con los datos de la apuesta:
+            bet_data: Entidad Bet o diccionario con los datos de la apuesta:
                 - event: str - Nombre del evento (ej: "Barcelona vs Real Madrid")
                 - market: str - Tipo de mercado (ej: "Ganador del partido")
                 - selection: str - Selección realizada (ej: "Barcelona")
@@ -86,7 +88,7 @@ class IBetRepository(Protocol):
 
         Args:
             bet_id: ID de la apuesta
-            new_status: Nuevo estado ("Ganada", "Perdida", "Pendiente")
+            new_status: Pendiente, Ganada, Perdida, Anulada o Cashout
 
         Returns:
             bool: True si se actualizó, False si no existe

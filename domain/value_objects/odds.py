@@ -21,6 +21,9 @@ class Odds:
         if not isinstance(self.value, Decimal):
             object.__setattr__(self, "value", Decimal(str(self.value)))
 
+        if not self.value.is_finite():
+            raise ValueError("Odds must be finite")
+
         if self.value < Decimal("1.01"):
             raise ValueError("Odds must be at least 1.01")
 

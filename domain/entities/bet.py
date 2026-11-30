@@ -9,10 +9,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from decimal import Decimal
+import logging
 
 from ..value_objects import Money, Odds, BetStatus
 from .bet_image import BetImage
 from .forward_metadata import ForwardMetadata
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -112,7 +116,7 @@ class Bet:
 
     def calculate_profit(self) -> Optional[Money]:
         """
-        Calculate actual profit based on stake and odds.
+        Calculate theoretical potential profit based on stake and odds.
         Formula: stake * (odds - 1)
         """
         if not self.stake or not self.odds:
@@ -135,52 +139,86 @@ class Bet:
         """
         self.raw_analysis = analysis_data
 
-        # Función auxiliar para obtener valor con diferentes variantes
-        def get_field(data, *keys):
+        def get_field(*keys: str) -> Any:
             for key in keys:
-                if key in data and data[key] is not None and str(data[key]).strip() not in ("", "No especificado"):
-                    return data[key]
+                if key in analysis_data:
+                    value = analysis_data[key]
+                    if value is None or str(value).strip().casefold() in ("", "no especificado"):
+                        return None
+                    return value
             return None
 
-        # Update fields if present in analysis (soporta múltiples formatos)
-        evento = get_field(analysis_data, "Evento", "evento")
-        if evento:
-            self.event = str(evento)
+        evento = get_field("Evento", "evento")
+        if evento is not None:
+            if not isinstance(evento, str):
+                raise ValueError("Invalid event description")
+            self.event = evento.strip()
 
-        tipo_apuesta = get_field(analysis_data, "tipo_apuesta", "Tipo_Apuesta")
+        tipo_apuesta = get_field("tipo_apuesta", "Tipo_Apuesta")
         if tipo_apuesta:
             self.bet_type = str(tipo_apuesta)
 
-        cuota = get_field(analysis_data, "Cuota", "cuota")
-        if cuota:
+        cuota = get_field("Cuota", "cuota")
+        if cuota is not None:
             odds = Odds.from_string(str(cuota))
-            if odds:
-                self.odds = odds
+            if odds is None:
+                raise ValueError("Invalid odds in analysis")
+            self.odds = odds
 
-        monto = get_field(analysis_data, "Monto_Apostado", "monto", "Monto")
+        monto = get_field("Monto_Apostado", "monto", "Monto")
         if monto is not None:
-            stake = Money.from_string(str(monto))
-            if stake:
-                self.stake = stake
+            stake = Money.from_string(str(monto), analysis_data.get("currency", "EUR"))
+            if stake is None:
+                raise ValueError("Invalid stake in analysis")
+            self.stake = stake
 
-        ganancia = get_field(analysis_data, "Ganancia_Potencial", "ganancia_potencial", "Ganancia")
-        if ganancia is not None:
-            profit = Money.from_string(str(ganancia))
-            if profit:
-                self.potential_profit = profit
+        calculated_profit = self.calculate_profit()
+        gross_return = get_field("Ganancia_Potencial", "ganancia_potencial", "Ganancia")
+        if gross_return is not None:
+            if self.stake is None:
+                raise ValueError("Stake is required to interpret gross return")
+            returned = Money.from_string(str(gross_return), self.stake.currency)
+            if returned is not None and returned.currency != self.stake.currency:
+                raise ValueError("Stake and gross return must use the same currency")
+            if calculated_profit is not None and (
+                returned is None
+                or returned.amount < self.stake.amount
+                or abs(returned.amount - self.stake.amount - calculated_profit.amount) > Decimal("0.01")
+            ):
+                self.potential_profit = calculated_profit
+                logger.warning(
+                    "Ganancia_Potencial no interpretable o incompatible; "
+                    "beneficio potencial calculado desde importe y cuota"
+                )
+            else:
+                if returned is None:
+                    raise ValueError("Invalid gross return in analysis")
+                if returned.amount < self.stake.amount:
+                    raise ValueError("Potential gross return cannot be less than stake")
+                self.potential_profit = returned - self.stake
+        elif calculated_profit is not None:
+            self.potential_profit = calculated_profit
 
-        estado = get_field(analysis_data, "Estado_Apuesta", "estado", "Estado")
-        if estado:
+        estado = get_field("Estado_Apuesta", "estado", "Estado")
+        if estado is not None:
             status = BetStatus.from_string(str(estado))
-            if status:
-                self.status = status
+            if status is None:
+                raise ValueError("Invalid bet status in analysis")
+            self.status = status
 
-        fecha = get_field(analysis_data, "fecha", "Fecha")
-        if fecha:
+        fecha = get_field("Fecha_Evento", "fecha", "Fecha")
+        if fecha is not None:
             try:
-                self.event_date = datetime.fromisoformat(str(fecha))
-            except (ValueError, TypeError):
-                pass
+                text = str(fecha).strip()
+                self.event_date = (
+                    datetime.strptime(text, "%d/%m/%Y")
+                    if "/" in text else datetime.fromisoformat(text)
+                )
+            except ValueError:
+                logger.warning(
+                    "Fecha_Evento no interpretable; se ignora el valor extraido "
+                    "sin sustituirlo por la fecha actual"
+                )
 
         self.updated_at = datetime.now()
 

@@ -11,7 +11,7 @@ import threading
 from unittest.mock import Mock, AsyncMock, patch
 from notion_client.errors import APIResponseError
 from domain.entities import Bet
-from domain.value_objects import Money
+from domain.value_objects import Money, Odds
 
 from infrastructure.notion.notion_bet_repository import (
     NotionBetRepository,
@@ -41,25 +41,25 @@ class TestNotionBetRepositorySave:
     """Tests para el método save()"""
 
     @pytest.mark.parametrize("analysis", ["[]", "null", [], 42, None, "invalid JSON"])
-    async def test_save_invalid_analysis_uses_defaults(
+    async def test_save_invalid_analysis_is_rejected_before_io(
         self, repository, mock_notion_client, analysis, caplog
     ):
-        mock_notion_client.pages.create.return_value = {"id": "page-123"}
+        repository.tipster_database_id = "tipsters-test-db"
 
-        await repository.save({"event": "Test", "amount": 5, "odds": 2, "analyzed_data": analysis})
+        with pytest.raises(ValueError):
+            await repository.save({"event": "Test", "amount": 5, "odds": 2, "analyzed_data": analysis})
 
-        properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
-        assert properties["Evento / Selección"]["title"][0]["text"]["content"] == "Test"
+        assert mock_notion_client.mock_calls == []
         assert any(record.levelname == "WARNING" for record in caplog.records)
 
     @pytest.mark.parametrize("odds", ["NaN", "Infinity", "-Infinity"])
-    async def test_save_nonfinite_odds_uses_default(self, repository, mock_notion_client, odds):
-        mock_notion_client.pages.create.return_value = {"id": "page-123"}
+    async def test_save_nonfinite_odds_is_rejected(self, repository, mock_notion_client, odds):
+        repository.tipster_database_id = "tipsters-test-db"
 
-        await repository.save({"odds": odds})
+        with pytest.raises(ValueError, match="odds"):
+            await repository.save({"event": "Test", "amount": 5, "odds": odds})
 
-        properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
-        assert properties["Cuota"]["number"] == 0
+        assert mock_notion_client.mock_calls == []
 
     async def test_save_does_not_log_analysis_payload(self, repository, mock_notion_client, caplog):
         mock_notion_client.pages.create.return_value = {"id": "page-123"}
@@ -76,7 +76,10 @@ class TestNotionBetRepositorySave:
     async def test_file_reference_preserves_enrichment(self, repository, mock_notion_client):
         mock_notion_client.pages.create.return_value = {"id": "page-123"}
 
-        await repository.save({"market": "Test market", "filename": "bet.jpg"})
+        await repository.save({
+            "event": "Test", "amount": 5, "odds": 2,
+            "market": "Test market", "filename": "bet.jpg",
+        })
 
         properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
         market = properties["Mercado"]["rich_text"][0]["text"]["content"]
@@ -90,18 +93,41 @@ class TestNotionBetRepositorySave:
         ({"analyzed_data": {"monto": "USD 1,234.56"}}, 1234.56),
         ({"analyzed_data": {"Monto": "25,50"}}, 25.5),
         ({"amount": 12.5}, 12.5),
-        ({"amount": 0, "analyzed_data": {"Monto_Apostado": "99"}}, 0),
     ])
     async def test_save_preserves_amount(self, repository, mock_notion_client, data, expected):
         mock_notion_client.pages.create.return_value = {"id": "page-123"}
-        await repository.save(data)
+        await repository.save({"event": "Test", "odds": 2, **data})
         properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
         assert properties["Importe apostado"]["number"] == expected
+
+    async def test_zero_amount_is_not_replaced_by_analysis(self, repository, mock_notion_client):
+        repository.tipster_database_id = "tipsters-test-db"
+        with pytest.raises(ValueError, match="Stake must be positive"):
+            await repository.save({
+                "event": "Test", "odds": 2, "amount": 0,
+                "analyzed_data": {"Monto_Apostado": "99"},
+            })
+        assert mock_notion_client.mock_calls == []
+
+    @pytest.mark.parametrize("date", [None, "No especificado", "2024-12-20", "31/02/2024"])
+    async def test_save_preserves_event_date(self, repository, mock_notion_client, date):
+        mock_notion_client.pages.create.return_value = {"id": "page-123"}
+        await repository.save({
+            "event": "Test", "odds": 2, "amount": 5,
+            "analyzed_data": {"Fecha_Evento": date},
+        })
+        properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
+        if date == "2024-12-20":
+            assert properties["Fecha"] == {"date": {"start": "2024-12-20T00:00:00"}}
+        else:
+            assert "Fecha" not in properties
 
     async def test_save_uses_entity_stake(self, repository, mock_notion_client):
         mock_notion_client.pages.create.return_value = {"id": "page-123"}
         bet = Bet.create_from_telegram(123, "user", 456)
+        bet.event = "Test"
         bet.stake = Money.from_string("50,50")
+        bet.odds = Odds.from_string("2")
         await repository.save(bet)
         properties = mock_notion_client.pages.create.call_args.kwargs["properties"]
         assert properties["Importe apostado"]["number"] == 50.5
@@ -143,7 +169,7 @@ class TestNotionBetRepositorySave:
 
         # Act & Assert
         with pytest.raises(NotionRepositoryError) as exc_info:
-            await repository.save({"evento": "Test"})
+            await repository.save({"evento": "Test", "cuota": 2, "monto": 5})
 
         assert "Error de Notion API" in str(exc_info.value)
         assert exc_info.value.__cause__ == api_error
@@ -156,7 +182,7 @@ class TestNotionBetRepositorySave:
 
         # Act & Assert
         with pytest.raises(NotionRepositoryError) as exc_info:
-            await repository.save({"evento": "Test"})
+            await repository.save({"evento": "Test", "cuota": 2, "monto": 5})
 
         assert "Error guardando apuesta" in str(exc_info.value)
         assert isinstance(exc_info.value.__cause__, Exception)
@@ -171,7 +197,11 @@ class TestNotionBetRepositoryFindById:
         # Arrange
         mock_notion_client.pages.retrieve.return_value = {
             "id": "page-123",
-            "properties": {"Evento": {"title": [{"text": {"content": "Test Event"}}]}},
+            "properties": {
+                "Evento / Selección": {"title": [{"text": {"content": "Test Event"}}]},
+                "Fecha": {"date": {"start": "2024-12-20"}},
+                "Tipster": {"relation": [{"id": "tipster-123"}]},
+            },
         }
 
         # Act
@@ -180,6 +210,9 @@ class TestNotionBetRepositoryFindById:
         # Assert
         assert result is not None
         assert result["id"] == "page-123"
+        assert result["event"] == "Test Event"
+        assert result["event_date"] == "2024-12-20"
+        assert result["tipster_ids"] == ["tipster-123"]
         mock_notion_client.pages.retrieve.assert_called_once_with("page-123")
 
     @pytest.mark.asyncio
@@ -247,10 +280,15 @@ class TestNotionBetRepositoryUpdateStatus:
 
         # Act & Assert
         with pytest.raises(NotionRepositoryError) as exc_info:
-            await repository.update_status("page-123", "InvalidStatus")
+            await repository.update_status("page-123", "Ganada")
 
         assert "Error actualizando estado" in str(exc_info.value)
         assert exc_info.value.__cause__ == api_error
+
+    async def test_invalid_status_is_rejected_before_io(self, repository, mock_notion_client):
+        with pytest.raises(ValueError):
+            await repository.update_status("page-123", "InvalidStatus")
+        mock_notion_client.pages.update.assert_not_called()
 
 
 class TestNotionBetRepositoryFindAll:
@@ -358,7 +396,7 @@ async def test_notion_io_runs_off_event_loop(repository, mock_notion_client):
     mock_notion_client.databases.query.side_effect = response
     mock_notion_client.pages.retrieve.side_effect = lambda page_id: response()
 
-    await repository.save({"amount": 1, "odds": 2})
+    await repository.save({"event": "Test", "amount": 1, "odds": 2})
     await repository.find_by_id("page-123")
     await repository.update_status("page-123", "Ganada")
     await repository.find_all()

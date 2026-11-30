@@ -10,6 +10,7 @@ from decimal import Decimal
 from domain.entities import Bet, BetImage, ForwardMetadata
 from domain.value_objects import Money, Odds, BetStatus
 from domain.repositories import IBetRepository
+from domain.services.bet_validator import BetValidator
 from application.dtos import CreateBetDTO, BetDTO
 
 
@@ -68,6 +69,8 @@ class CreateBetUseCase:
         # Update from analysis if present
         if dto.analysis_data:
             bet.update_from_analysis(dto.analysis_data)
+
+        BetValidator.validate_or_raise(bet)
 
         # Save to repository
         bet_id = await self._bet_repository.save(bet)

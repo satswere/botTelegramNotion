@@ -12,7 +12,7 @@ from ..entities import Bet
 from ..value_objects import Money, Odds, BetStatus
 
 
-class ValidationError(Exception):
+class ValidationError(ValueError):
     """Raised when bet validation fails."""
 
     pass
@@ -35,18 +35,25 @@ class BetValidator:
         errors = []
 
         # Check required fields
-        if not bet.event or bet.event == "No especificado":
+        if not isinstance(bet.event, str) or bet.event.strip().casefold() in ("", "no especificado"):
             errors.append("Event description is required")
 
         # Validate stake
         if bet.stake:
             stake_errors = BetValidator._validate_stake(bet.stake)
             errors.extend(stake_errors)
+        else:
+            errors.append("Stake is required")
 
         # Validate odds
         if bet.odds:
             odds_errors = BetValidator._validate_odds(bet.odds)
             errors.extend(odds_errors)
+        else:
+            errors.append("Odds are required")
+
+        if not isinstance(bet.status, BetStatus):
+            errors.append("Invalid bet status")
 
         # Validate stake/odds consistency
         if bet.stake and bet.odds and bet.potential_profit:
@@ -64,6 +71,12 @@ class BetValidator:
                     )
 
         return len(errors) == 0, errors
+
+    @staticmethod
+    def validate_or_raise(bet: Bet) -> None:
+        valid, errors = BetValidator.validate_bet(bet)
+        if not valid:
+            raise ValidationError("; ".join(errors))
 
     @staticmethod
     def _validate_stake(stake: Money) -> List[str]:
@@ -101,6 +114,9 @@ class BetValidator:
         """Validate that profit calculation is consistent."""
         errors = []
 
+        if stake.currency != potential_profit.currency:
+            return ["Stake and potential profit must use the same currency"]
+
         # Calculate expected profit
         expected_profit = stake.multiply(odds.calculate_profit_factor())
 
@@ -108,10 +124,7 @@ class BetValidator:
         difference = abs(expected_profit.amount - potential_profit.amount)
 
         if difference > Decimal("0.01"):
-            errors.append(
-                f"Profit calculation inconsistent: "
-                f"expected {expected_profit}, got {potential_profit}"
-            )
+            errors.append("Profit calculation inconsistent with stake and odds")
 
         return errors
 

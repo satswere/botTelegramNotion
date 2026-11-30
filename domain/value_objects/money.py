@@ -29,7 +29,7 @@ class Money:
         if self.amount < 0:
             raise ValueError("Money amount cannot be negative")
 
-        if not self.currency or len(self.currency) != 3:
+        if not isinstance(self.currency, str) or len(self.currency) != 3:
             raise ValueError("Currency must be a 3-letter ISO code (e.g., EUR, USD)")
 
     def __str__(self) -> str:
@@ -55,7 +55,7 @@ class Money:
         return Money(self.amount * factor, self.currency)
 
     @classmethod
-    def from_string(cls, value: str) -> Optional["Money"]:
+    def from_string(cls, value: str, default_currency: str = "EUR") -> Optional["Money"]:
         """
         Parse money from string format.
         Examples: "€50", "$100", "50 EUR", "100.50", "1.234,56 EUR"
@@ -67,7 +67,7 @@ class Money:
 
         # Extract currency symbol/code
         currency_map = {"€": "EUR", "$": "USD", "£": "GBP"}
-        currency = "EUR"  # Default
+        currency = default_currency
 
         for symbol, code in currency_map.items():
             if symbol in value:

@@ -115,10 +115,14 @@ class TestMoney:
         with pytest.raises(ValueError, match="cannot be negative"):
             Money(Decimal("-50"), "EUR")
 
-    def test_invalid_currency_raises_error(self):
+    @pytest.mark.parametrize("currency", ["E", None, 123])
+    def test_invalid_currency_raises_error(self, currency):
         """Test that invalid currency codes are rejected."""
         with pytest.raises(ValueError, match="3-letter ISO code"):
-            Money(Decimal("50"), "E")
+            Money(Decimal("50"), currency)
+
+    def test_invalid_default_currency_is_rejected(self):
+        assert Money.from_string("50", default_currency=123) is None
 
     def test_to_dict(self):
         """Test dictionary serialization."""

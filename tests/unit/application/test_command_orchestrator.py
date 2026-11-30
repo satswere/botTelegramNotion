@@ -8,7 +8,7 @@ import pytest
 from unittest.mock import Mock, AsyncMock
 
 from application.orchestration import CommandOrchestrator, CommandType
-from domain.value_objects import BetStatus
+from application.use_cases import UpdateBetStatusUseCase
 
 
 @pytest.fixture
@@ -136,7 +136,25 @@ class TestCommandOrchestratorUpdateBetCommand:
         assert result["success"] is True
         assert result["bet_id"] == "bet-123"
         assert result["new_status"] == "Ganada"
-        mock_update_bet_use_case.execute.assert_called_once()
+        mock_update_bet_use_case.execute.assert_awaited_once_with(
+            bet_id="bet-123", new_status="Ganada"
+        )
+
+    @pytest.mark.parametrize("input_status, stored_status", [
+        (" pendiente ", "Pendiente"), ("WON", "Ganada"), ("lost", "Perdida"),
+        ("Anulada", "Anulada"), (" CASHOUT ", "Cashout"),
+    ])
+    async def test_update_with_real_use_case(self, mock_bet_repository, input_status, stored_status):
+        mock_bet_repository.find_by_id.return_value = {"id": "bet-123", "status": "Pendiente"}
+        mock_bet_repository.update_status.return_value = True
+        orchestrator = CommandOrchestrator(
+            mock_bet_repository, UpdateBetStatusUseCase(mock_bet_repository)
+        )
+
+        result = await orchestrator.execute_update_bet_command("bet-123", input_status)
+
+        assert result["success"] is True
+        mock_bet_repository.update_status.assert_awaited_once_with("bet-123", stored_status)
 
     @pytest.mark.asyncio
     async def test_execute_update_bet_command_invalid_status(self, orchestrator):

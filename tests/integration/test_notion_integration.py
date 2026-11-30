@@ -89,7 +89,7 @@ async def test_update_bet_status(notion_repository):
     """Test: Actualizar el estado de una apuesta"""
 
     # Crear apuesta
-    bet_data = {"event": "Test - Update Status", "odds": 1.5}
+    bet_data = {"event": "Test - Update Status", "odds": 1.5, "amount": 10.0}
     bet_id = await notion_repository.save(bet_data)
 
     # Actualizar estado
