@@ -11,7 +11,7 @@ Bot de Telegram que recibe imágenes de tickets de apuestas, las analiza con IA 
 
 ### 🎯 Funcionalidades Principales
 
-- ✅ **Análisis Automático con IA**: OpenAI GPT-4 Vision extrae 12 campos de tickets de apuestas
+- ✅ **Análisis Automático con IA**: OpenAI GPT-4 Vision extrae 14 campos de tickets de apuestas
 - ✅ **Integración Completa con Notion**: Creación de registros con archivos adjuntos reales
 - ✅ **Integridad de Datos**: Validación antes de crear la apuesta, fechas opcionales y origen del reenvío preservado
 - ✅ **Cola de Procesamiento**: Recepción de múltiples imágenes y procesamiento secuencial
@@ -33,6 +33,8 @@ Bot de Telegram que recibe imágenes de tickets de apuestas, las analiza con IA 
 10. **Numero_Apuestas** - Simple (1) o Combinada (2+)
 11. **Fecha_Evento** - Fecha del evento, opcional (ISO 8601 o DD/MM/AAAA)
 12. **Casa_Apuestas** - Nombre de la casa de apuestas
+13. **Liga** - Liga o competición visible; varias ligas se conservan en un solo texto
+14. **Fecha_Creacion_Ticket** - Fecha y hora de creación tal como aparecen en el ticket, sin completar datos ausentes
 
 ### Integridad antes del registro
 
@@ -40,10 +42,15 @@ Bot de Telegram que recibe imágenes de tickets de apuestas, las analiza con IA 
 - `Ganancia_Potencial` representa el **retorno bruto**; el dominio y la respuesta al usuario usan **beneficio neto** (retorno menos importe). Si falta el retorno, se calcula a partir del importe y la cuota. Si el retorno extraído no es interpretable, es menor al importe o difiere más de 0.01 del cálculo esperado, se usa el cálculo teórico y se registra una advertencia, conservando el análisis original. Se siguen rechazando monedas distintas y entidades inconsistentes creadas fuera de esta normalización. El beneficio potencial no representa el pago real de una apuesta liquidada.
 - Sin moneda explícita se usa EUR; un retorno sin moneda hereda la del importe apostado. El campo numérico de Notion no almacena por separado la moneda.
 - Sin fecha reconocida se omite `Fecha` en Notion. Una fecha extraída inválida genera una advertencia sin bloquear el registro ni sustituirse por la fecha actual; si ya existía una fecha válida, se conserva.
+- `Fecha` corresponde al evento, no a la creación del ticket. `Fecha_Creacion_Ticket` se conserva como texto en `Mercado` (por ejemplo, `29/nov (18:39)`), sin inventar el año. `Created time` lo genera Notion y corresponde a la creación de la página. Antes se rellenaba `Fecha` con el día de procesamiento; ese valor no demostraba la fecha del ticket.
+- Los selects usan el catálogo actual: `Deporte` admite `Basketball`, `Futbol` y `Tennis`; `Liga / Competición`, `NBA`. Una liga explícita tiene prioridad sobre la inferencia por equipos. Las clasificaciones fuera de este catálogo se conservan en `Mercado` con una advertencia, sin crear opciones nuevas. La ausencia de clasificación opcional no impide guardar; un tipo de dato incorrecto genera una advertencia.
+- El análisis solicita todos los eventos, mercados y selecciones de las combinadas, y `Mixto` cuando hay varios deportes. Los textos de evento, selección y mercado se dividen en fragmentos de hasta 2000 caracteres para no truncarlos; si superan 100 fragmentos por propiedad, se rechazan antes de crear la apuesta o el Tipster.
 - Un estado desconocido se rechaza. Ganada, Perdida, Anulada y Cashout son estados finales para el caso de uso de actualización.
 - El reenvío conserva su origen para vincular el Tipster; un mensaje propio usa `Personal`. Véase [la configuración de Tipster](docs/TIPSTER_RELATION_SETUP.md).
 
 Esta validación precede a la creación de la apuesta y del Tipster. La imagen se sube antes del análisis; un análisis rechazado todavía puede dejar un archivo subido sin apuesta asociada.
+
+Los cambios requieren reiniciar la instancia del bot que esté en ejecución. No rellenan automáticamente registros anteriores ni modifican el esquema de Notion. Una vista filtrada por liga o un calendario basado en `Fecha` puede ocultar registros sin esos valores; una confirmación de guardado no garantiza su inclusión en todas las vistas.
 
 ## 🏗️ Arquitectura
 

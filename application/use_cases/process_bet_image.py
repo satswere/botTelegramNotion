@@ -125,6 +125,8 @@ class ProcessBetImageUseCase:
 10. **Numero_Apuestas:** El número total de apuestas en el ticket. Si es una sola apuesta, pon 1. Si hay múltiples apuestas combinadas, pon el número total (ej: 2, 3, 4, etc.)
 11. **Fecha_Evento:** Fecha del evento deportivo si es visible (formato: "YYYY-MM-DD" o "DD/MM/YYYY")
 12. **Casa_Apuestas:** Nombre de la casa de apuestas visible en la imagen (ej: "bet365", "Codere", "Betway", "Sportium")
+13. **Liga:** Liga o competición visible; en combinadas, conservar todas las ligas identificadas en un solo texto.
+14. **Fecha_Creacion_Ticket:** Texto exacto de la fecha y hora de creación visible en el ticket, sin completar partes ausentes.
 
 # Formato de salida esperado:
 Debes devolver SIEMPRE un objeto JSON con esta estructura exacta:
@@ -142,7 +144,9 @@ Debes devolver SIEMPRE un objeto JSON con esta estructura exacta:
   "Estado_Apuesta": "Pendiente",
   "Numero_Apuestas": 1,
   "Fecha_Evento": "2024-12-20",
-  "Casa_Apuestas": "bet365"
+  "Casa_Apuestas": "bet365",
+  "Liga": "NBA",
+  "Fecha_Creacion_Ticket": "19/dic (18:39)"
 }
 ```
 
@@ -154,10 +158,13 @@ Debes devolver SIEMPRE un objeto JSON con esta estructura exacta:
 5. Los montos deben incluir el símbolo de la moneda (ej: "€50", "€100") y deben ser extraídos de la imagen.
 6. El estado de la apuesta SOLO puede ser: "Ganada", "Perdida", "Pendiente", "Anulada" o "Cashout".
 7. El Mercado y la Selección son CAMPOS DIFERENTES: Mercado es el tipo de apuesta, Selección es la opción elegida.
-8. Deporte: Identificar el deporte específico (ej: "Baloncesto", "Fútbol", "Tenis"). Si no se puede identificar, usar "No identificado".
+8. Deporte: Identificar el deporte específico (ej: "Baloncesto", "Fútbol", "Fútbol americano", "Tenis"). Distinguir fútbol de fútbol americano. Si hay varios deportes, usar "Mixto". Si no se puede identificar, usar "No identificado".
 9. Numero_Apuestas debe ser un número entero (1 para simple, 2+ para combinada).
-10. Fecha_Evento: Extraer la fecha del evento si está visible en formato ISO o europeo. Si no está visible, usar "No especificado".
+10. Fecha_Evento: Extraer solo la fecha completa del evento si está visible, incluido el año, en formato ISO o europeo. No usar la creación del ticket ni la fecha actual. Si falta el año, no está visible o los eventos tienen fechas diferentes, usar "No especificado".
 11. Casa_Apuestas: Buscar logos, nombres o marcas de agua en la imagen. Casas comunes: bet365, Codere, Betway, Sportium, William Hill.
+12. Liga: Extraer únicamente las ligas visibles. Si no están visibles, usar "No especificado"; no adivinarlas a partir de los equipos. Para varias ligas, usar un texto como "NBA / NFL", no una lista.
+13. Fecha_Creacion_Ticket: Conservar literalmente lo indicado como "Creado" o equivalente, por ejemplo "29/nov (18:39)". No inventar año, hora ni zona horaria. Es independiente de Fecha_Evento y de la creación de la página de Notion. Si no aparece, usar "No especificado".
+14. En combinadas, incluir todos los eventos, mercados y selecciones visibles, no solo el primer partido. Evento, Mercado y Seleccion deben ser textos, nunca listas u objetos; separar cada parte con punto y coma y mantener su correspondencia. Conservar en esos textos las fechas parciales o distintas de cada evento que sean visibles.
 """
 
     def _parse_analysis_result(self, analysis_result: str) -> Dict[str, Any]:

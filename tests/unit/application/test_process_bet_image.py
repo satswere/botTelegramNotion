@@ -102,6 +102,8 @@ async def test_image_to_notion_preserves_ticket_data(workflow, status):
     analyzer.analyze_image.return_value = json.dumps({
         "Evento": "Test event", "Cuota": "1.80", "Monto_Apostado": "USD 50",
         "Ganancia_Potencial": "90", "Estado_Apuesta": status, "Fecha_Evento": "20/12/2024",
+        "Deporte": "Baloncesto", "Liga": "NBA",
+        "Fecha_Creacion_Ticket": "19/dic (18:39)",
     })
 
     result = await use_case.execute(image, message, "file-123")
@@ -116,6 +118,11 @@ async def test_image_to_notion_preserves_ticket_data(workflow, status):
     assert properties["Cuota"]["number"] == 1.8
     assert properties["Resultado"]["select"]["name"] == status
     assert properties["Fecha"]["date"]["start"] == "2024-12-20T00:00:00"
+    assert properties["Deporte"] == {"select": {"name": "Basketball"}}
+    assert properties["Liga / Competición"] == {"select": {"name": "NBA"}}
+    market = "".join(part["text"]["content"] for part in properties["Mercado"]["rich_text"])
+    assert "Creación del ticket: 19/dic (18:39)" in market
+    assert "Created time" not in properties
     assert properties["Tipster"] == {"relation": [{"id": "tipster-123"}]}
     assert client.databases.query.call_args.kwargs["filter"] == {
         "property": "Nombre", "title": {"equals": "Test Tipster"},

@@ -12,7 +12,7 @@ from typing import Dict, Any, Optional, List
 from notion_client import Client
 from notion_client.errors import APIResponseError
 from domain.entities import Bet
-from domain.services import BetValidator
+from domain.services import BetEnrichmentService, BetValidator
 from domain.value_objects import BetStatus
 from tenacity import (
     retry,
@@ -363,6 +363,25 @@ class NotionBetRepository:
         bet.update_from_analysis(analysis)
         return bet
 
+    @staticmethod
+    def _optional_analysis_text(analysis: Dict[str, Any], field: str) -> Optional[str]:
+        value = analysis.get(field)
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            logger.warning("Campo opcional %s ignorado: se esperaba texto", field)
+            return None
+        value = value.strip()
+        if value.casefold() in {"", "no especificado", "no identificado"}:
+            return None
+        return value
+
+    @staticmethod
+    def _build_rich_text(text: str) -> List[Dict[str, Any]]:
+        if len(text) > 2000 * 100:
+            raise ValueError("Text exceeds the Notion rich_text limit (200000 characters)")
+        return [{"text": {"content": text[start:start + 2000]}} for start in range(0, len(text), 2000)]
+
     def _map_to_notion_properties(self, bet_data: Bet | Dict[str, Any]) -> Dict[str, Any]:
         """Valida los datos antes de mapearlos o realizar operaciones de Notion."""
         if isinstance(bet_data, Bet):
@@ -402,27 +421,23 @@ class NotionBetRepository:
         
         bet_type = "Simple" if num_bets == 1 else "Combinada"
         
-        # DEPORTE: Identificar deporte específico o "No identificado"
-        deporte = analyzed_data.get("Deporte", "No identificado")
-        if not deporte or str(deporte).strip() == "" or str(deporte) == "No especificado":
-            deporte = "No identificado"
-        else:
-            deporte = str(deporte).strip()
-        
-        # LIGA/COMPETICIÓN: NBA si es baloncesto NBA, "No identificado" si no lo es
-        if isinstance(deporte, str):
-            deporte_lower = deporte.lower()
-            if "baloncesto" in deporte_lower or "basketball" in deporte_lower:
-                # Verificar si es NBA específicamente
-                evento_lower = str(event).lower()
-                if "nba" in evento_lower or any(team in evento_lower for team in ["lakers", "celtics", "warriors", "heat", "bulls", "knicks"]):
-                    liga = "NBA"
-                else:
-                    liga = "No identificado"
-            else:
-                liga = "No identificado"
-        else:
-            liga = "No identificado"
+        deporte = self._optional_analysis_text(analyzed_data, "Deporte") or "No identificado"
+        sport_option = {
+            "baloncesto": "Basketball", "basketball": "Basketball",
+            "fútbol": "Futbol", "futbol": "Futbol", "soccer": "Futbol", "football": "Futbol",
+            "tenis": "Tennis", "tennis": "Tennis",
+        }.get(deporte.casefold())
+        if sport_option is None and deporte != "No identificado":
+            logger.warning("Deporte fuera del catalogo de Notion; conservado en Mercado")
+
+        liga = self._optional_analysis_text(analyzed_data, "Liga")
+        if liga is None:
+            liga = BetEnrichmentService().determine_league(deporte, event)
+        if liga.casefold() == "nba":
+            liga = "NBA"
+        elif liga != "No identificado":
+            logger.warning("Liga fuera del catalogo de Notion; conservada en Mercado")
+        ticket_created = self._optional_analysis_text(analyzed_data, "Fecha_Creacion_Ticket")
 
         estado = bet.status.display_name
         
@@ -451,44 +466,31 @@ class NotionBetRepository:
         # Construir propiedades base (solo las que existen en la base de datos)
         properties = {
             "Evento / Selección": {
-                "title": [{"text": {"content": event_with_league[:100]}}]  # Max 100 chars
+                "title": self._build_rich_text(event_with_league)
             },
             "Resultado": {"select": {"name": estado}},
             "Casa de apuestas": {
                 "select": {"name": casa_apuestas}
             },
             "Tipo de apuesta": {"select": {"name": bet_type}},
-            "Mercado": {"rich_text": [{"text": {"content": market[:2000]}}]},
-            "Seleccion": {"rich_text": [{"text": {"content": selection[:2000]}}]},
+            "Seleccion": {"rich_text": self._build_rich_text(selection)},
             "Cuota": {"number": odds},
             "Importe apostado": {"number": amount},
         }
         if bet.event_date is not None:
             properties["Fecha"] = {"date": {"start": bet.event_date.isoformat()}}
+        if sport_option:
+            properties["Deporte"] = {"select": {"name": sport_option}}
+        if liga == "NBA":
+            properties["Liga / Competición"] = {"select": {"name": liga}}
         
         # Agregar información adicional en el campo Mercado
         info_adicional = f"\n\n📊 Deporte: {deporte}\n🏆 Liga: {liga}"
-        
-        # Intentar vincular Tipster si hay base de datos configurada
-        if self.tipster_database_id:
-            # Buscar/crear tipster de forma síncrona (Notion client es síncrono)
-            try:
-                tipster_id = self._find_or_create_tipster_sync(tipster)
-                if tipster_id:
-                    properties["Tipster"] = {
-                        "relation": [{"id": tipster_id}]
-                    }
-                    logger.info("Tipster vinculado")
-                else:
-                    info_adicional += f"\n👤 Tipster: {tipster}"
-            except Exception as e:
-                logger.error("Error al vincular tipster (%s)", type(e).__name__)
-                info_adicional += f"\n👤 Tipster: {tipster}"
-        else:
-            info_adicional += f"\n👤 Tipster: {tipster}"
+        if ticket_created:
+            info_adicional += f"\nCreación del ticket: {ticket_created}"
         
         market_completo = f"{market}{info_adicional}"
-        properties["Mercado"] = {"rich_text": [{"text": {"content": market_completo[:2000]}}]}
+        file_reference = ""
 
         # Agregar archivo en el campo "Captura / Comprobante"
         file_upload_id = bet_data.get("file_upload_id")
@@ -508,10 +510,23 @@ class NotionBetRepository:
             logger.debug(f"Archivo adjunto con file_upload_id: {file_upload_id}")
         elif filename:
             # Si no hay file_upload_id, agregar referencia en el mercado
-            market_with_file = f"{market_completo}\n📎 Archivo: {filename}"
-            properties["Mercado"] = {"rich_text": [{"text": {"content": market_with_file[:2000]}}]}
+            file_reference = f"\n📎 Archivo: {filename}"
             logger.debug(f"Archivo referenciado en Mercado: {filename}")
 
+        # Validar también el texto de respaldo antes de crear un Tipster remoto.
+        properties["Mercado"] = {"rich_text": self._build_rich_text(
+            f"{market_completo}\n👤 Tipster: {tipster}{file_reference}"
+        )}
+        if self.tipster_database_id:
+            linked_market = self._build_rich_text(f"{market_completo}{file_reference}")
+            try:
+                tipster_id = self._find_or_create_tipster_sync(tipster)
+                if tipster_id:
+                    properties["Tipster"] = {"relation": [{"id": tipster_id}]}
+                    properties["Mercado"]["rich_text"] = linked_market
+                    logger.info("Tipster vinculado")
+            except Exception as e:
+                logger.error("Error al vincular tipster (%s)", type(e).__name__)
         return properties
 
     def _map_from_notion_page(self, page: Dict[str, Any]) -> Dict[str, Any]:
@@ -521,9 +536,7 @@ class NotionBetRepository:
 
             # Extraer título
             title_prop = props.get("Evento / Selección", {})
-            title = ""
-            if title_prop.get("title"):
-                title = title_prop["title"][0]["text"]["content"]
+            title = "".join(item["text"]["content"] for item in title_prop.get("title", []))
 
             # Extraer otros campos
             return {
@@ -554,8 +567,8 @@ class NotionBetRepository:
 
     def _extract_rich_text(self, prop: Optional[Dict]) -> str:
         """Extrae valor de propiedad rich_text"""
-        if prop and prop.get("rich_text") and len(prop["rich_text"]) > 0:
-            return prop["rich_text"][0]["text"]["content"]
+        if prop and prop.get("rich_text"):
+            return "".join(item["text"]["content"] for item in prop["rich_text"])
         return ""
 
     def _bet_to_dict(self, bet: Bet) -> Dict[str, Any]:

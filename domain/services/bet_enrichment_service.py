@@ -26,6 +26,11 @@ class BetEnrichmentService:
         "wizards", "magic", "mavericks", "rockets", "spurs", "grizzlies", "pelicans",
         "thunder", "jazz", "suns", "kings", "clippers", "trail blazers", "nuggets", "timberwolves"
     ]
+    NBA_ABBREVIATIONS = {
+        "atl", "bos", "bkn", "cha", "chi", "cle", "dal", "den", "det", "gsw",
+        "hou", "ind", "lac", "lal", "mem", "mia", "mil", "min", "nop", "nyk",
+        "okc", "orl", "phi", "phx", "por", "sac", "sas", "tor", "uta", "was",
+    }
 
     # Patrones de ligas de fútbol
     FOOTBALL_LEAGUES = {
@@ -72,16 +77,16 @@ class BetEnrichmentService:
         if not sport or not event:
             return "No identificado"
 
-        sport_lower = sport.lower()
+        sport_lower = sport.strip().casefold()
         event_lower = event.lower()
 
         # Detección de NBA
-        if "baloncesto" in sport_lower or "basketball" in sport_lower:
+        if sport_lower in {"baloncesto", "basketball"}:
             if self._is_nba_event(event_lower):
                 return "NBA"
 
         # Detección de ligas de fútbol
-        if "fútbol" in sport_lower or "futbol" in sport_lower or "football" in sport_lower or "soccer" in sport_lower:
+        if sport_lower in {"fútbol", "futbol", "football", "soccer"}:
             for league, teams in self.FOOTBALL_LEAGUES.items():
                 if any(team in event_lower for team in teams):
                     return league.upper()
@@ -250,7 +255,14 @@ class BetEnrichmentService:
 
     def _is_nba_event(self, event: str) -> bool:
         """Verifica si un evento es de la NBA"""
-        return "nba" in event or any(team in event for team in self.NBA_TEAMS)
+        words = set(re.findall(r"\b\w+\b", event))
+        if "wnba" in words:
+            return False
+        return (
+            "nba" in words
+            or any(re.search(rf"\b{re.escape(team)}\b", event) for team in self.NBA_TEAMS)
+            or len(words & self.NBA_ABBREVIATIONS) >= 2
+        )
 
     def validate_extracted_data(self, data: Dict[str, Any]) -> tuple[bool, list[str]]:
         """

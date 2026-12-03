@@ -73,7 +73,7 @@ async def test_extraction_flow():
     required_fields = [
         "ID_Ticket", "Deporte", "Evento", "Mercado", "Seleccion",
         "Cuota", "Monto_Apostado", "Ganancia_Potencial", "Estado_Apuesta",
-        "Numero_Apuestas", "Fecha_Evento", "Casa_Apuestas"
+        "Numero_Apuestas", "Fecha_Evento", "Casa_Apuestas", "Liga", "Fecha_Creacion_Ticket"
     ]
     
     missing_fields = []
@@ -175,7 +175,9 @@ async def test_json_parsing():
         "Estado_Apuesta": "Pendiente",
         "Numero_Apuestas": 1,
         "Fecha_Evento": "2024-12-20",
-        "Casa_Apuestas": "bet365"
+        "Casa_Apuestas": "bet365",
+        "Liga": "NBA",
+        "Fecha_Creacion_Ticket": "19/dic (18:39)"
     }"""
     
     result = use_case._parse_analysis_result(test_json_full)
